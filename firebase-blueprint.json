@@ -1,0 +1,464 @@
+{
+  "entities": {
+    "HandleProfile": {
+      "title": "HandleProfile",
+      "description": "Public handle directory record reserving a unique lowercase @handle with non-PII display info.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]{3,24}$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "avatarColor": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "handle", "displayName", "bio", "avatarColor", "createdAt"]
+    },
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Owner-only user account document containing verified email and handle ownership.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]{3,24}$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "avatarColor": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "handle", "displayName", "email", "bio", "avatarColor", "createdAt", "updatedAt"]
+    },
+    "SavedArticle": {
+      "title": "SavedArticle",
+      "description": "An encyclopedia article bookmarked by a user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "language": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 12
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "extract": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "thumbnail": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "savedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "title", "language", "description", "extract", "thumbnail", "savedAt"]
+    },
+    "ChatThread": {
+      "title": "ChatThread",
+      "description": "1:1 direct message conversation between two @handle users.",
+      "type": "object",
+      "properties": {
+        "chatId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participantUids": {
+          "type": "array",
+          "description": "Exactly 2 sorted UIDs belonging to uidA and uidB."
+        },
+        "uidA": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uidB": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "handleA": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]{3,24}$"
+        },
+        "handleB": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]{3,24}$"
+        },
+        "displayNameA": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "displayNameB": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "avatarColorA": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "avatarColorB": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "lastMessageText": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "lastMessageKind": {
+          "type": "string",
+          "enum": ["text", "article"]
+        },
+        "lastSenderUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "lastMessageAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "unreadByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "unreadCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "chatId",
+        "participantUids",
+        "uidA",
+        "uidB",
+        "handleA",
+        "handleB",
+        "displayNameA",
+        "displayNameB",
+        "avatarColorA",
+        "avatarColorB",
+        "lastMessageText",
+        "lastMessageKind",
+        "lastSenderUid",
+        "lastMessageAt",
+        "unreadByUid",
+        "unreadCount",
+        "createdAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Message or shared Wikipedia article card inside a 1:1 chat thread.",
+      "type": "object",
+      "properties": {
+        "senderUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderHandle": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]{3,24}$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["text", "article"]
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "articleTitle": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "articleLang": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "articleDescription": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "articleExtract": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "articleThumbnail": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "senderUid",
+        "senderHandle",
+        "kind",
+        "text",
+        "articleTitle",
+        "articleLang",
+        "articleDescription",
+        "articleExtract",
+        "articleThumbnail",
+        "createdAt"
+      ]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Directed friend request from one @handle user to another.",
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromHandle": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]{3,24}$"
+        },
+        "toHandle": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]{3,24}$"
+        },
+        "fromDisplayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "toDisplayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "fromAvatarColor": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "toAvatarColor": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "declined"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "requestId",
+        "fromUid",
+        "toUid",
+        "fromHandle",
+        "toHandle",
+        "fromDisplayName",
+        "toDisplayName",
+        "fromAvatarColor",
+        "toAvatarColor",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FollowEdge": {
+      "title": "FollowEdge",
+      "description": "Follower-following relationship edge between two @handle users.",
+      "type": "object",
+      "properties": {
+        "followId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "followerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "followingUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "followerHandle": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]{3,24}$"
+        },
+        "followingHandle": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]{3,24}$"
+        },
+        "followerDisplayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "followingDisplayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "followerAvatarColor": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "followingAvatarColor": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "followId",
+        "followerUid",
+        "followingUid",
+        "followerHandle",
+        "followingHandle",
+        "followerDisplayName",
+        "followingDisplayName",
+        "followerAvatarColor",
+        "followingAvatarColor",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/handles/{handle}": {
+      "schema": { "$ref": "#/entities/HandleProfile" },
+      "description": "Unique lowercase @handle registry and non-PII profile lookup."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Private authenticated user account details."
+    },
+    "/users/{userId}/savedArticles/{articleId}": {
+      "schema": { "$ref": "#/entities/SavedArticle" },
+      "description": "Per-user saved Wikipedia articles."
+    },
+    "/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatThread" },
+      "description": "1:1 direct message conversation metadata."
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages and shared article cards in a 1:1 chat."
+    },
+    "/friendRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/FriendRequest" },
+      "description": "Pending and resolved friend requests between users."
+    },
+    "/follows/{followId}": {
+      "schema": { "$ref": "#/entities/FollowEdge" },
+      "description": "Follower and following connections between users."
+    }
+  }
+}

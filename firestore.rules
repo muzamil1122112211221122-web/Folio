@@ -1,0 +1,419 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Global Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidHandle(h) {
+      return h is string && h.size() >= 3 && h.size() <= 24 && h.matches('^[a-z0-9_]{3,24}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedAccount() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.firebase.sign_in_provider == 'password'
+      );
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidHandleProfile(data, handle) {
+      return data.keys().hasAll(['uid', 'handle', 'displayName', 'bio', 'avatarColor', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'handle', 'displayName', 'bio', 'avatarColor', 'createdAt']) &&
+        data.uid is string && data.uid == request.auth.uid && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        isValidHandle(data.handle) && data.handle == handle &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+        data.bio is string && data.bio.size() <= 160 &&
+        data.avatarColor is string && data.avatarColor.size() >= 1 && data.avatarColor.size() <= 24 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'handle', 'displayName', 'email', 'bio', 'avatarColor', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'handle', 'displayName', 'email', 'bio', 'avatarColor', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == request.auth.uid && data.uid == userId && data.uid.size() <= 128 &&
+        isValidHandle(data.handle) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.bio is string && data.bio.size() <= 160 &&
+        data.avatarColor is string && data.avatarColor.size() >= 1 && data.avatarColor.size() <= 24 &&
+        data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedArticle(data) {
+      return data.keys().hasAll(['uid', 'title', 'language', 'description', 'extract', 'thumbnail', 'savedAt']) &&
+        data.keys().hasOnly(['uid', 'title', 'language', 'description', 'extract', 'thumbnail', 'savedAt']) &&
+        data.uid is string && data.uid == request.auth.uid && data.uid.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+        data.language is string && data.language.size() >= 2 && data.language.size() <= 12 &&
+        data.description is string && data.description.size() <= 400 &&
+        data.extract is string && data.extract.size() <= 600 &&
+        data.thumbnail is string && data.thumbnail.size() <= 500 &&
+        data.savedAt is timestamp;
+    }
+
+    function isValidChatThread(data, chatId) {
+      return data.keys().hasAll([
+          'chatId', 'participantUids', 'uidA', 'uidB',
+          'handleA', 'handleB', 'displayNameA', 'displayNameB',
+          'avatarColorA', 'avatarColorB',
+          'lastMessageText', 'lastMessageKind', 'lastSenderUid',
+          'lastMessageAt', 'unreadByUid', 'unreadCount', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'chatId', 'participantUids', 'uidA', 'uidB',
+          'handleA', 'handleB', 'displayNameA', 'displayNameB',
+          'avatarColorA', 'avatarColorB',
+          'lastMessageText', 'lastMessageKind', 'lastSenderUid',
+          'lastMessageAt', 'unreadByUid', 'unreadCount', 'createdAt'
+        ]) &&
+        isValidId(data.chatId) && data.chatId == chatId &&
+        data.uidA is string && data.uidA.size() >= 1 && data.uidA.size() <= 128 &&
+        data.uidB is string && data.uidB.size() >= 1 && data.uidB.size() <= 128 &&
+        data.uidA <= data.uidB &&
+        data.chatId == (data.uidA + '_' + data.uidB) &&
+        data.participantUids is list && data.participantUids.size() == 2 &&
+        data.participantUids[0] == data.uidA && data.participantUids[1] == data.uidB &&
+        isValidHandle(data.handleA) && isValidHandle(data.handleB) &&
+        data.displayNameA is string && data.displayNameA.size() >= 1 && data.displayNameA.size() <= 60 &&
+        data.displayNameB is string && data.displayNameB.size() >= 1 && data.displayNameB.size() <= 60 &&
+        data.avatarColorA is string && data.avatarColorA.size() >= 1 && data.avatarColorA.size() <= 24 &&
+        data.avatarColorB is string && data.avatarColorB.size() >= 1 && data.avatarColorB.size() <= 24 &&
+        data.lastMessageText is string && data.lastMessageText.size() <= 500 &&
+        (data.lastMessageKind == 'text' || data.lastMessageKind == 'article') &&
+        data.lastSenderUid is string && (data.lastSenderUid == data.uidA || data.lastSenderUid == data.uidB) &&
+        data.lastMessageAt is timestamp &&
+        data.unreadByUid is string && (data.unreadByUid == '' || data.unreadByUid == data.uidA || data.unreadByUid == data.uidB) &&
+        data.unreadCount is int && data.unreadCount >= 0 && data.unreadCount <= 10000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll([
+          'senderUid', 'senderHandle', 'kind', 'text',
+          'articleTitle', 'articleLang', 'articleDescription',
+          'articleExtract', 'articleThumbnail', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'senderUid', 'senderHandle', 'kind', 'text',
+          'articleTitle', 'articleLang', 'articleDescription',
+          'articleExtract', 'articleThumbnail', 'createdAt'
+        ]) &&
+        data.senderUid is string && data.senderUid == request.auth.uid && data.senderUid.size() <= 128 &&
+        isValidHandle(data.senderHandle) &&
+        (data.kind == 'text' || data.kind == 'article') &&
+        data.text is string && data.text.size() <= 2000 &&
+        data.articleTitle is string && data.articleTitle.size() <= 300 &&
+        data.articleLang is string && data.articleLang.size() <= 12 &&
+        data.articleDescription is string && data.articleDescription.size() <= 400 &&
+        data.articleExtract is string && data.articleExtract.size() <= 600 &&
+        data.articleThumbnail is string && data.articleThumbnail.size() <= 500 &&
+        (data.kind == 'article' ? data.articleTitle.size() >= 1 : data.text.size() >= 1) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFriendRequest(data, requestId) {
+      return data.keys().hasAll([
+          'requestId', 'fromUid', 'toUid',
+          'fromHandle', 'toHandle', 'fromDisplayName', 'toDisplayName',
+          'fromAvatarColor', 'toAvatarColor', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'requestId', 'fromUid', 'toUid',
+          'fromHandle', 'toHandle', 'fromDisplayName', 'toDisplayName',
+          'fromAvatarColor', 'toAvatarColor', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.requestId) && data.requestId == requestId &&
+        data.fromUid is string && data.fromUid.size() >= 1 && data.fromUid.size() <= 128 &&
+        data.toUid is string && data.toUid.size() >= 1 && data.toUid.size() <= 128 &&
+        data.fromUid != data.toUid &&
+        data.requestId == (data.fromUid + '_' + data.toUid) &&
+        isValidHandle(data.fromHandle) && isValidHandle(data.toHandle) &&
+        data.fromDisplayName is string && data.fromDisplayName.size() >= 1 && data.fromDisplayName.size() <= 60 &&
+        data.toDisplayName is string && data.toDisplayName.size() >= 1 && data.toDisplayName.size() <= 60 &&
+        data.fromAvatarColor is string && data.fromAvatarColor.size() >= 1 && data.fromAvatarColor.size() <= 24 &&
+        data.toAvatarColor is string && data.toAvatarColor.size() >= 1 && data.toAvatarColor.size() <= 24 &&
+        (data.status == 'pending' || data.status == 'accepted' || data.status == 'declined') &&
+        data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidFollowEdge(data, followId) {
+      return data.keys().hasAll([
+          'followId', 'followerUid', 'followingUid',
+          'followerHandle', 'followingHandle',
+          'followerDisplayName', 'followingDisplayName',
+          'followerAvatarColor', 'followingAvatarColor', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'followId', 'followerUid', 'followingUid',
+          'followerHandle', 'followingHandle',
+          'followerDisplayName', 'followingDisplayName',
+          'followerAvatarColor', 'followingAvatarColor', 'createdAt'
+        ]) &&
+        isValidId(data.followId) && data.followId == followId &&
+        data.followerUid is string && data.followerUid.size() >= 1 && data.followerUid.size() <= 128 &&
+        data.followingUid is string && data.followingUid.size() >= 1 && data.followingUid.size() <= 128 &&
+        data.followerUid != data.followingUid &&
+        data.followId == (data.followerUid + '_' + data.followingUid) &&
+        isValidHandle(data.followerHandle) && isValidHandle(data.followingHandle) &&
+        data.followerDisplayName is string && data.followerDisplayName.size() >= 1 && data.followerDisplayName.size() <= 60 &&
+        data.followingDisplayName is string && data.followingDisplayName.size() >= 1 && data.followingDisplayName.size() <= 60 &&
+        data.followerAvatarColor is string && data.followerAvatarColor.size() >= 1 && data.followerAvatarColor.size() <= 24 &&
+        data.followingAvatarColor is string && data.followingAvatarColor.size() >= 1 && data.followingAvatarColor.size() <= 24 &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Public @handle registry (strictly zero PII)
+    match /handles/{handle} {
+      allow get: if isSignedIn() && isValidHandle(handle);
+      allow list: if isSignedIn() &&
+        existing().handle is string &&
+        existing().handle.size() >= 3 &&
+        existing().uid is string;
+      allow create: if isVerifiedAccount() &&
+        isValidHandle(handle) &&
+        isValidHandleProfile(incoming(), handle) &&
+        incoming().createdAt == request.time;
+      allow update: if isVerifiedAccount() &&
+        isValidHandle(handle) &&
+        isValidHandleProfile(incoming(), handle) &&
+        existing().uid == request.auth.uid &&
+        incoming().uid == existing().uid &&
+        incoming().handle == existing().handle &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'bio', 'avatarColor']);
+      allow delete: if false;
+    }
+
+    // Owner-only private user profile (contains email PII)
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) &&
+        isVerifiedAccount() &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        getAfter(/databases/$(database)/documents/handles/$(incoming().handle)).data.uid == request.auth.uid;
+      allow update: if isOwner(userId) &&
+        isVerifiedAccount() &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().handle == existing().handle &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'bio', 'avatarColor', 'updatedAt']);
+      allow delete: if false;
+
+      // Saved Wikipedia articles subcollection
+      match /savedArticles/{articleId} {
+        allow get: if isOwner(userId) && isValidId(articleId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isVerifiedAccount() &&
+          isValidId(articleId) &&
+          isValidSavedArticle(incoming()) &&
+          incoming().savedAt == request.time;
+        allow update: if isOwner(userId) &&
+          isVerifiedAccount() &&
+          isValidId(articleId) &&
+          isValidSavedArticle(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().savedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'language', 'description', 'extract', 'thumbnail', 'savedAt']);
+        allow delete: if isOwner(userId) && isValidId(articleId);
+      }
+    }
+
+    // 1:1 Direct Message Chats
+    match /chats/{chatId} {
+      allow get: if isSignedIn() &&
+        isValidId(chatId) &&
+        (resource != null
+          ? request.auth.uid in existing().participantUids
+          : (chatId.split('_').size() == 2 && request.auth.uid in chatId.split('_')));
+      allow list: if isSignedIn() && request.auth.uid in existing().participantUids;
+      allow create: if isVerifiedAccount() &&
+        isValidId(chatId) &&
+        isValidChatThread(incoming(), chatId) &&
+        (request.auth.uid == incoming().uidA || request.auth.uid == incoming().uidB) &&
+        incoming().lastSenderUid == request.auth.uid &&
+        incoming().unreadByUid == (incoming().uidA == incoming().uidB ? '' : (request.auth.uid == incoming().uidA ? incoming().uidB : incoming().uidA)) &&
+        incoming().unreadCount == (incoming().uidA == incoming().uidB ? 0 : 1) &&
+        incoming().createdAt == request.time &&
+        incoming().lastMessageAt == request.time &&
+        exists(/databases/$(database)/documents/handles/$(incoming().handleA)) &&
+        get(/databases/$(database)/documents/handles/$(incoming().handleA)).data.uid == incoming().uidA &&
+        exists(/databases/$(database)/documents/handles/$(incoming().handleB)) &&
+        get(/databases/$(database)/documents/handles/$(incoming().handleB)).data.uid == incoming().uidB;
+      allow update: if isVerifiedAccount() &&
+        isValidId(chatId) &&
+        isValidChatThread(incoming(), chatId) &&
+        (request.auth.uid == existing().uidA || request.auth.uid == existing().uidB) &&
+        incoming().chatId == existing().chatId &&
+        incoming().participantUids == existing().participantUids &&
+        incoming().uidA == existing().uidA &&
+        incoming().uidB == existing().uidB &&
+        incoming().handleA == existing().handleA &&
+        incoming().handleB == existing().handleB &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (
+            incoming().lastSenderUid == request.auth.uid &&
+            incoming().lastMessageAt == request.time &&
+            incoming().unreadByUid == (existing().uidA == existing().uidB ? '' : (request.auth.uid == existing().uidA ? existing().uidB : existing().uidA)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastMessageText', 'lastMessageKind', 'lastSenderUid',
+              'lastMessageAt', 'unreadByUid', 'unreadCount',
+              'displayNameA', 'displayNameB', 'avatarColorA', 'avatarColorB'
+            ])
+          ) ||
+          (
+            incoming().unreadByUid == '' &&
+            incoming().unreadCount == 0 &&
+            existing().unreadByUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['unreadByUid', 'unreadCount'])
+          )
+        );
+      allow delete: if false;
+
+      // Messages & Shared Articles subcollection
+      match /messages/{messageId} {
+        allow get: if isSignedIn() &&
+          isValidId(chatId) &&
+          isValidId(messageId) &&
+          (
+            (exists(/databases/$(database)/documents/chats/$(chatId)) &&
+              request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantUids) ||
+            (!exists(/databases/$(database)/documents/chats/$(chatId)) &&
+              chatId.split('_').size() == 2 &&
+              request.auth.uid in chatId.split('_'))
+          );
+        allow list: if isSignedIn() &&
+          isValidId(chatId) &&
+          (
+            (exists(/databases/$(database)/documents/chats/$(chatId)) &&
+              request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantUids) ||
+            (!exists(/databases/$(database)/documents/chats/$(chatId)) &&
+              chatId.split('_').size() == 2 &&
+              request.auth.uid in chatId.split('_'))
+          );
+        allow create: if isVerifiedAccount() &&
+          isValidId(chatId) &&
+          isValidId(messageId) &&
+          isValidChatMessage(incoming()) &&
+          incoming().createdAt == request.time &&
+          request.auth.uid in getAfter(/databases/$(database)/documents/chats/$(chatId)).data.participantUids &&
+          getAfter(/databases/$(database)/documents/chats/$(chatId)).data.lastMessageAt == request.time &&
+          getAfter(/databases/$(database)/documents/chats/$(chatId)).data.lastSenderUid == request.auth.uid &&
+          get(/databases/$(database)/documents/handles/$(incoming().senderHandle)).data.uid == request.auth.uid;
+        allow update, delete: if false;
+      }
+    }
+
+    // Friend Requests
+    match /friendRequests/{requestId} {
+      allow get: if isSignedIn() &&
+        isValidId(requestId) &&
+        (resource != null
+          ? (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid)
+          : (requestId.split('_').size() == 2 && request.auth.uid in requestId.split('_')));
+      allow list: if isSignedIn() &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+      allow create: if isVerifiedAccount() &&
+        isValidId(requestId) &&
+        isValidFriendRequest(incoming(), requestId) &&
+        incoming().fromUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/handles/$(incoming().fromHandle)) &&
+        get(/databases/$(database)/documents/handles/$(incoming().fromHandle)).data.uid == incoming().fromUid &&
+        exists(/databases/$(database)/documents/handles/$(incoming().toHandle)) &&
+        get(/databases/$(database)/documents/handles/$(incoming().toHandle)).data.uid == incoming().toUid;
+      allow update: if isVerifiedAccount() &&
+        isValidId(requestId) &&
+        isValidFriendRequest(incoming(), requestId) &&
+        incoming().requestId == existing().requestId &&
+        incoming().fromUid == existing().fromUid &&
+        incoming().toUid == existing().toUid &&
+        incoming().fromHandle == existing().fromHandle &&
+        incoming().toHandle == existing().toHandle &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            request.auth.uid == existing().toUid &&
+            existing().status == 'pending' &&
+            (incoming().status == 'accepted' || incoming().status == 'declined') &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt', 'toDisplayName', 'toAvatarColor'])
+          ) ||
+          (
+            request.auth.uid == existing().fromUid &&
+            (existing().status == 'declined' || existing().status == 'accepted') &&
+            incoming().status == 'pending' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt', 'fromDisplayName', 'fromAvatarColor'])
+          )
+        );
+      allow delete: if isSignedIn() &&
+        isValidId(requestId) &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+    }
+
+    // Followers & Following Edges
+    match /follows/{followId} {
+      allow get: if isSignedIn() &&
+        isValidId(followId) &&
+        (resource != null
+          ? (existing().followerUid == request.auth.uid || existing().followingUid == request.auth.uid)
+          : (followId.split('_').size() == 2 && request.auth.uid in followId.split('_')));
+      allow list: if isSignedIn() &&
+        (existing().followerUid == request.auth.uid || existing().followingUid == request.auth.uid);
+      allow create: if isVerifiedAccount() &&
+        isValidId(followId) &&
+        isValidFollowEdge(incoming(), followId) &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/handles/$(incoming().followerHandle)) &&
+        get(/databases/$(database)/documents/handles/$(incoming().followerHandle)).data.uid == incoming().followerUid &&
+        exists(/databases/$(database)/documents/handles/$(incoming().followingHandle)) &&
+        get(/databases/$(database)/documents/handles/$(incoming().followingHandle)).data.uid == incoming().followingUid &&
+        (
+          request.auth.uid == incoming().followerUid ||
+          (
+            request.auth.uid == incoming().followingUid &&
+            getAfter(/databases/$(database)/documents/friendRequests/$(incoming().followerUid + '_' + incoming().followingUid)).data.status == 'accepted'
+          )
+        );
+      allow update: if false;
+      allow delete: if isSignedIn() &&
+        isValidId(followId) &&
+        (existing().followerUid == request.auth.uid || existing().followingUid == request.auth.uid);
+    }
+  }
+}

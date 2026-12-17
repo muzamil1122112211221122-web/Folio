@@ -1,0 +1,294 @@
+-- Folio Supabase Schema (Auth + Saved Library + Friend Requests + Follows + Real-Time Chat)
+-- Run once in: https://supabase.com/dashboard/project/oytmimfmqyzwnehtsvwj/sql/new
+
+-- 1. Public @handle reader profiles (zero email PII exposed)
+create table if not exists public.profiles (
+  uid uuid primary key references auth.users(id) on delete cascade,
+  handle text unique not null check (handle ~ '^[a-z0-9_]{3,24}$'),
+  display_name text not null check (char_length(display_name) between 1 and 60),
+  bio text not null default '' check (char_length(bio) <= 160),
+  avatar_color text not null default '#111111' check (char_length(avatar_color) between 1 and 24),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_profiles_handle on public.profiles (handle);
+
+alter table public.profiles enable row level security;
+
+drop policy if exists "profiles_select_authenticated" on public.profiles;
+create policy "profiles_select_authenticated"
+  on public.profiles for select
+  to authenticated
+  using (true);
+
+drop policy if exists "profiles_insert_own" on public.profiles;
+create policy "profiles_insert_own"
+  on public.profiles for insert
+  to authenticated
+  with check (auth.uid() = uid);
+
+drop policy if exists "profiles_update_own" on public.profiles;
+create policy "profiles_update_own"
+  on public.profiles for update
+  to authenticated
+  using (auth.uid() = uid)
+  with check (auth.uid() = uid);
+
+-- 2. Saved Wikipedia articles per user
+create table if not exists public.saved_articles (
+  uid uuid not null references auth.users(id) on delete cascade,
+  article_id text not null check (char_length(article_id) between 1 and 128),
+  title text not null check (char_length(title) between 1 and 300),
+  language text not null default 'en' check (char_length(language) between 2 and 12),
+  description text not null default '' check (char_length(description) <= 400),
+  extract text not null default '' check (char_length(extract) <= 600),
+  thumbnail text not null default '' check (char_length(thumbnail) <= 500),
+  saved_at timestamptz not null default now(),
+  primary key (uid, article_id)
+);
+
+create index if not exists idx_saved_articles_uid_saved_at on public.saved_articles (uid, saved_at desc);
+
+alter table public.saved_articles enable row level security;
+
+drop policy if exists "saved_articles_owner_all" on public.saved_articles;
+create policy "saved_articles_owner_all"
+  on public.saved_articles for all
+  to authenticated
+  using (auth.uid() = uid)
+  with check (auth.uid() = uid);
+
+-- 3. Friend requests
+create table if not exists public.friend_requests (
+  request_id text primary key check (request_id = from_uid::text || '_' || to_uid::text),
+  from_uid uuid not null references auth.users(id) on delete cascade,
+  to_uid uuid not null references auth.users(id) on delete cascade,
+  from_handle text not null check (from_handle ~ '^[a-z0-9_]{3,24}$'),
+  to_handle text not null check (to_handle ~ '^[a-z0-9_]{3,24}$'),
+  from_display_name text not null check (char_length(from_display_name) between 1 and 60),
+  to_display_name text not null check (char_length(to_display_name) between 1 and 60),
+  from_avatar_color text not null default '#111111',
+  to_avatar_color text not null default '#27272A',
+  status text not null check (status in ('pending', 'accepted', 'declined')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  check (from_uid <> to_uid)
+);
+
+create index if not exists idx_friend_requests_to on public.friend_requests (to_uid, status);
+create index if not exists idx_friend_requests_from on public.friend_requests (from_uid, status);
+
+alter table public.friend_requests enable row level security;
+
+drop policy if exists "friend_requests_select_participant" on public.friend_requests;
+create policy "friend_requests_select_participant"
+  on public.friend_requests for select
+  to authenticated
+  using (auth.uid() = from_uid or auth.uid() = to_uid);
+
+drop policy if exists "friend_requests_insert_sender" on public.friend_requests;
+create policy "friend_requests_insert_sender"
+  on public.friend_requests for insert
+  to authenticated
+  with check (auth.uid() = from_uid and status = 'pending');
+
+drop policy if exists "friend_requests_update_participant" on public.friend_requests;
+create policy "friend_requests_update_participant"
+  on public.friend_requests for update
+  to authenticated
+  using (auth.uid() = to_uid or auth.uid() = from_uid)
+  with check (
+    (auth.uid() = to_uid and status in ('accepted', 'declined')) or
+    (auth.uid() = from_uid and status = 'pending')
+  );
+
+drop policy if exists "friend_requests_delete_participant" on public.friend_requests;
+create policy "friend_requests_delete_participant"
+  on public.friend_requests for delete
+  to authenticated
+  using (auth.uid() = from_uid or auth.uid() = to_uid);
+
+-- 4. Followers / Following edges
+create table if not exists public.follows (
+  follow_id text primary key check (follow_id = follower_uid::text || '_' || following_uid::text),
+  follower_uid uuid not null references auth.users(id) on delete cascade,
+  following_uid uuid not null references auth.users(id) on delete cascade,
+  follower_handle text not null check (follower_handle ~ '^[a-z0-9_]{3,24}$'),
+  following_handle text not null check (following_handle ~ '^[a-z0-9_]{3,24}$'),
+  follower_display_name text not null check (char_length(follower_display_name) between 1 and 60),
+  following_display_name text not null check (char_length(following_display_name) between 1 and 60),
+  follower_avatar_color text not null default '#111111',
+  following_avatar_color text not null default '#27272A',
+  created_at timestamptz not null default now(),
+  check (follower_uid <> following_uid)
+);
+
+create index if not exists idx_follows_follower on public.follows (follower_uid);
+create index if not exists idx_follows_following on public.follows (following_uid);
+
+alter table public.follows enable row level security;
+
+drop policy if exists "follows_select_participant" on public.follows;
+create policy "follows_select_participant"
+  on public.follows for select
+  to authenticated
+  using (auth.uid() = follower_uid or auth.uid() = following_uid);
+
+drop policy if exists "follows_insert_authorized" on public.follows;
+create policy "follows_insert_authorized"
+  on public.follows for insert
+  to authenticated
+  with check (
+    auth.uid() = follower_uid or
+    (
+      auth.uid() = following_uid and
+      exists (
+        select 1 from public.friend_requests fr
+        where fr.from_uid = follower_uid
+          and fr.to_uid = auth.uid()
+          and fr.status = 'accepted'
+      )
+    )
+  );
+
+drop policy if exists "follows_delete_participant" on public.follows;
+create policy "follows_delete_participant"
+  on public.follows for delete
+  to authenticated
+  using (auth.uid() = follower_uid or auth.uid() = following_uid);
+
+-- 5. 1:1 Direct Message & Saved Notes chat threads
+create table if not exists public.chats (
+  chat_id text primary key check (chat_id = uid_a::text || '_' || uid_b::text),
+  uid_a uuid not null references auth.users(id) on delete cascade,
+  uid_b uuid not null references auth.users(id) on delete cascade,
+  handle_a text not null check (handle_a ~ '^[a-z0-9_]{3,24}$'),
+  handle_b text not null check (handle_b ~ '^[a-z0-9_]{3,24}$'),
+  display_name_a text not null check (char_length(display_name_a) between 1 and 60),
+  display_name_b text not null check (char_length(display_name_b) between 1 and 60),
+  avatar_color_a text not null default '#111111',
+  avatar_color_b text not null default '#27272A',
+  last_message_text text not null default '' check (char_length(last_message_text) <= 500),
+  last_message_kind text not null default 'text' check (last_message_kind in ('text', 'article')),
+  last_sender_uid uuid not null,
+  last_message_at timestamptz not null default now(),
+  unread_by_uid text not null default '',
+  unread_count int not null default 0 check (unread_count between 0 and 10000),
+  created_at timestamptz not null default now(),
+  check (uid_a <= uid_b)
+);
+
+create index if not exists idx_chats_uid_a on public.chats (uid_a);
+create index if not exists idx_chats_uid_b on public.chats (uid_b);
+
+alter table public.chats enable row level security;
+
+drop policy if exists "chats_select_participant" on public.chats;
+create policy "chats_select_participant"
+  on public.chats for select
+  to authenticated
+  using (auth.uid() = uid_a or auth.uid() = uid_b);
+
+drop policy if exists "chats_insert_participant" on public.chats;
+create policy "chats_insert_participant"
+  on public.chats for insert
+  to authenticated
+  with check (
+    (auth.uid() = uid_a or auth.uid() = uid_b) and
+    last_sender_uid = auth.uid()
+  );
+
+drop policy if exists "chats_update_participant" on public.chats;
+create policy "chats_update_participant"
+  on public.chats for update
+  to authenticated
+  using (auth.uid() = uid_a or auth.uid() = uid_b)
+  with check (auth.uid() = uid_a or auth.uid() = uid_b);
+
+-- 6. Chat messages & shared Wikipedia article cards
+create table if not exists public.messages (
+  id uuid primary key default gen_random_uuid(),
+  chat_id text not null references public.chats(chat_id) on delete cascade,
+  sender_uid uuid not null references auth.users(id) on delete cascade,
+  sender_handle text not null check (sender_handle ~ '^[a-z0-9_]{3,24}$'),
+  kind text not null check (kind in ('text', 'article')),
+  text text not null default '' check (char_length(text) <= 2000),
+  article_title text not null default '' check (char_length(article_title) <= 300),
+  article_lang text not null default '' check (char_length(article_lang) <= 12),
+  article_description text not null default '' check (char_length(article_description) <= 400),
+  article_extract text not null default '' check (char_length(article_extract) <= 600),
+  article_thumbnail text not null default '' check (char_length(article_thumbnail) <= 500),
+  created_at timestamptz not null default now(),
+  check ((kind = 'article' and char_length(article_title) >= 1) or (kind = 'text' and char_length(text) >= 1))
+);
+
+create index if not exists idx_messages_chat_created on public.messages (chat_id, created_at desc);
+
+alter table public.messages enable row level security;
+
+drop policy if exists "messages_select_participant" on public.messages;
+create policy "messages_select_participant"
+  on public.messages for select
+  to authenticated
+  using (
+    exists (
+      select 1 from public.chats c
+      where c.chat_id = messages.chat_id
+        and (c.uid_a = auth.uid() or c.uid_b = auth.uid())
+    )
+  );
+
+drop policy if exists "messages_insert_participant" on public.messages;
+create policy "messages_insert_participant"
+  on public.messages for insert
+  to authenticated
+  with check (
+    auth.uid() = sender_uid and
+    exists (
+      select 1 from public.chats c
+      where c.chat_id = messages.chat_id
+        and (c.uid_a = auth.uid() or c.uid_b = auth.uid())
+    )
+  );
+
+-- 7. Realtime publication & full replica identity for live updates
+alter table public.saved_articles replica identity full;
+alter table public.friend_requests replica identity full;
+alter table public.follows replica identity full;
+alter table public.chats replica identity full;
+alter table public.messages replica identity full;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'saved_articles'
+  ) then
+    alter publication supabase_realtime add table public.saved_articles;
+  end if;
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'friend_requests'
+  ) then
+    alter publication supabase_realtime add table public.friend_requests;
+  end if;
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'follows'
+  ) then
+    alter publication supabase_realtime add table public.follows;
+  end if;
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'chats'
+  ) then
+    alter publication supabase_realtime add table public.chats;
+  end if;
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'messages'
+  ) then
+    alter publication supabase_realtime add table public.messages;
+  end if;
+end $$;
