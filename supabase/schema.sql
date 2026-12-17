@@ -252,12 +252,66 @@ create policy "messages_insert_participant"
     )
   );
 
--- 7. Realtime publication & full replica identity for live updates
+drop policy if exists "messages_delete_sender" on public.messages;
+create policy "messages_delete_sender"
+  on public.messages for delete
+  to authenticated
+  using (auth.uid() = sender_uid);
+
+-- 7. Message reactions (Instagram-style hold-to-react emojis)
+create table if not exists public.message_reactions (
+  chat_id text not null references public.chats(chat_id) on delete cascade,
+  message_id text not null,
+  uid uuid not null references auth.users(id) on delete cascade,
+  emoji text not null check (char_length(emoji) between 1 and 16),
+  updated_at timestamptz not null default now(),
+  primary key (chat_id, message_id, uid)
+);
+
+create index if not exists idx_message_reactions_chat on public.message_reactions (chat_id);
+
+alter table public.message_reactions enable row level security;
+
+drop policy if exists "message_reactions_select_participant" on public.message_reactions;
+create policy "message_reactions_select_participant"
+  on public.message_reactions for select
+  to authenticated
+  using (
+    exists (
+      select 1 from public.chats c
+      where c.chat_id = message_reactions.chat_id
+        and (c.uid_a = auth.uid() or c.uid_b = auth.uid())
+    )
+  );
+
+drop policy if exists "message_reactions_upsert_participant" on public.message_reactions;
+create policy "message_reactions_upsert_participant"
+  on public.message_reactions for all
+  to authenticated
+  using (
+    auth.uid() = uid and
+    exists (
+      select 1 from public.chats c
+      where c.chat_id = message_reactions.chat_id
+        and (c.uid_a = auth.uid() or c.uid_b = auth.uid())
+    )
+  )
+  with check (
+    auth.uid() = uid and
+    exists (
+      select 1 from public.chats c
+      where c.chat_id = message_reactions.chat_id
+        and (c.uid_a = auth.uid() or c.uid_b = auth.uid())
+    )
+  );
+
+-- 8. Realtime publication & full replica identity for live updates
 alter table public.saved_articles replica identity full;
 alter table public.friend_requests replica identity full;
 alter table public.follows replica identity full;
 alter table public.chats replica identity full;
 alter table public.messages replica identity full;
+alter table public.message_reactions replica identity full;
 
 do $$
 begin
@@ -291,4 +345,27 @@ begin
   ) then
     alter publication supabase_realtime add table public.messages;
   end if;
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'message_reactions'
+  ) then
+    alter publication supabase_realtime add table public.message_reactions;
+  end if;
 end $$;
+
+-- 9. Optional public storage bucket for chat images & videos
+insert into storage.buckets (id, name, public)
+values ('chat-media', 'chat-media', true)
+on conflict (id) do nothing;
+
+drop policy if exists "chat_media_read_public" on storage.objects;
+create policy "chat_media_read_public"
+  on storage.objects for select
+  to public
+  using (bucket_id = 'chat-media');
+
+drop policy if exists "chat_media_upload_authenticated" on storage.objects;
+create policy "chat_media_upload_authenticated"
+  on storage.objects for insert
+  to authenticated
+  with check (bucket_id = 'chat-media');

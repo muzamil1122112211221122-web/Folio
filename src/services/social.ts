@@ -13,6 +13,7 @@ import type {
   SharedArticlePayload,
   UserProfile,
 } from '../types/social';
+import { formatMessagePreviewText } from './media';
 
 export const HANDLE_REGEX = /^[a-z0-9_]{3,24}$/;
 
@@ -824,6 +825,318 @@ export function subscribeChatMessages(
   };
 }
 
+// --- Message Reactions (Hold-to-React) ---
+
+export type ChatReactionsMap = Record<string, Record<string, string>>;
+
+const REACTIONS_STORAGE_PREFIX = 'folio_msg_reactions_v1_';
+const activeReactionChannels = new Map<string, ReturnType<typeof supabase.channel>>();
+
+function readLocalReactions(chatId: string): ChatReactionsMap {
+  try {
+    const raw = localStorage.getItem(`${REACTIONS_STORAGE_PREFIX}${chatId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as ChatReactionsMap) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalReactions(chatId: string, map: ChatReactionsMap): void {
+  try {
+    localStorage.setItem(`${REACTIONS_STORAGE_PREFIX}${chatId}`, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function applyReactionChange(
+  prev: ChatReactionsMap,
+  messageId: string,
+  uid: string,
+  emoji: string | null
+): ChatReactionsMap {
+  const next: ChatReactionsMap = { ...prev };
+  const perMsg = { ...(next[messageId] || {}) };
+  if (!emoji) {
+    delete perMsg[uid];
+  } else {
+    perMsg[uid] = emoji;
+  }
+  if (Object.keys(perMsg).length === 0) {
+    delete next[messageId];
+  } else {
+    next[messageId] = perMsg;
+  }
+  return next;
+}
+
+export function subscribeChatReactions(
+  chatId: string,
+  onData: (reactions: ChatReactionsMap) => void
+): Unsubscribe {
+  let active = true;
+  let currentMap: ChatReactionsMap = readLocalReactions(chatId);
+  onData(currentMap);
+
+  const loadRemote = async () => {
+    const { data, error } = await supabase
+      .from('message_reactions')
+      .select('message_id, uid, emoji')
+      .eq('chat_id', chatId);
+
+    if (!active || error) return;
+    const merged: ChatReactionsMap = { ...readLocalReactions(chatId) };
+    const remoteByMsg: ChatReactionsMap = {};
+    for (const row of data || []) {
+      const mId = String((row as Record<string, unknown>).message_id || '');
+      const uId = String((row as Record<string, unknown>).uid || '');
+      const em = String((row as Record<string, unknown>).emoji || '');
+      if (!mId || !uId || !em) continue;
+      if (!remoteByMsg[mId]) remoteByMsg[mId] = {};
+      remoteByMsg[mId][uId] = em;
+    }
+    for (const [mId, users] of Object.entries(remoteByMsg)) {
+      merged[mId] = { ...(merged[mId] || {}), ...users };
+    }
+    currentMap = merged;
+    writeLocalReactions(chatId, merged);
+    onData(merged);
+  };
+
+  void loadRemote();
+
+  const onSync = (e: Event) => {
+    const detail = (e as CustomEvent<{ chatId?: string }>).detail;
+    if (!detail?.chatId || detail.chatId === chatId) {
+      currentMap = readLocalReactions(chatId);
+      onData(currentMap);
+    }
+  };
+  window.addEventListener('folio-reaction-sync', onSync);
+
+  const channel = supabase
+    .channel(`reactions_${chatId}`)
+    .on('broadcast', { event: 'reaction' }, ({ payload }) => {
+      if (!active || !payload || typeof payload !== 'object') return;
+      const p = payload as { messageId?: string; uid?: string; emoji?: string | null };
+      if (!p.messageId || !p.uid) return;
+      currentMap = applyReactionChange(readLocalReactions(chatId), p.messageId, p.uid, p.emoji ?? null);
+      writeLocalReactions(chatId, currentMap);
+      onData(currentMap);
+    })
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'message_reactions', filter: `chat_id=eq.${chatId}` },
+      () => void loadRemote()
+    )
+    .subscribe();
+
+  activeReactionChannels.set(chatId, channel);
+
+  return () => {
+    active = false;
+    window.removeEventListener('folio-reaction-sync', onSync);
+    if (activeReactionChannels.get(chatId) === channel) {
+      activeReactionChannels.delete(chatId);
+    }
+    void supabase.removeChannel(channel);
+  };
+}
+
+export async function toggleMessageReaction(params: {
+  chatId: string;
+  messageId: string;
+  uid: string;
+  emoji: string;
+}): Promise<void> {
+  const { chatId, messageId, uid, emoji } = params;
+  const currentMap = readLocalReactions(chatId);
+  const existingEmoji = currentMap[messageId]?.[uid];
+  const nextEmoji: string | null = existingEmoji === emoji ? null : emoji;
+
+  const updated = applyReactionChange(currentMap, messageId, uid, nextEmoji);
+  writeLocalReactions(chatId, updated);
+  emitLocalSync('folio-reaction-sync', { chatId });
+
+  const channel = activeReactionChannels.get(chatId);
+  if (channel) {
+    void channel.send({
+      type: 'broadcast',
+      event: 'reaction',
+      payload: { messageId, uid, emoji: nextEmoji },
+    });
+  }
+
+  try {
+    if (nextEmoji) {
+      await supabase.from('message_reactions').upsert(
+        {
+          chat_id: chatId,
+          message_id: messageId,
+          uid,
+          emoji: nextEmoji,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'chat_id,message_id,uid' }
+      );
+    } else {
+      await supabase
+        .from('message_reactions')
+        .delete()
+        .eq('chat_id', chatId)
+        .eq('message_id', messageId)
+        .eq('uid', uid);
+    }
+  } catch {
+    // Graceful fallback if message_reactions table is not yet provisioned
+  }
+}
+
+// --- Message Deletion (Delete for Everyone & Delete for Me) ---
+
+const DELETED_EVERYONE_PREFIX = 'folio_deleted_everyone_v1_';
+const DELETED_ME_PREFIX = 'folio_deleted_me_v1_';
+const activeDeleteChannels = new Map<string, ReturnType<typeof supabase.channel>>();
+
+function readIdList(key: string): string[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+function addIdToList(key: string, id: string): string[] {
+  const existing = readIdList(key);
+  if (existing.includes(id)) return existing;
+  const next = [...existing, id].slice(-200);
+  try {
+    localStorage.setItem(key, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+  return next;
+}
+
+export function subscribeDeletedMessageIds(
+  chatId: string,
+  myUid: string,
+  onData: (deletedIds: Set<string>) => void
+): Unsubscribe {
+  let active = true;
+  const everyoneKey = `${DELETED_EVERYONE_PREFIX}${chatId}`;
+  const meKey = `${DELETED_ME_PREFIX}${myUid}_${chatId}`;
+
+  const emitMerged = () => {
+    if (!active) return;
+    const merged = new Set<string>([...readIdList(everyoneKey), ...readIdList(meKey)]);
+    onData(merged);
+  };
+
+  emitMerged();
+
+  const onSync = (e: Event) => {
+    const detail = (e as CustomEvent<{ chatId?: string }>).detail;
+    if (!detail?.chatId || detail.chatId === chatId) {
+      emitMerged();
+    }
+  };
+  window.addEventListener('folio-deleted-sync', onSync);
+
+  const channel = supabase
+    .channel(`deleted_${chatId}`)
+    .on('broadcast', { event: 'delete_everyone' }, ({ payload }) => {
+      if (!active || !payload || typeof payload !== 'object') return;
+      const mId = (payload as { messageId?: string }).messageId;
+      if (!mId) return;
+      addIdToList(everyoneKey, mId);
+      emitMerged();
+    })
+    .subscribe();
+
+  activeDeleteChannels.set(chatId, channel);
+
+  return () => {
+    active = false;
+    window.removeEventListener('folio-deleted-sync', onSync);
+    if (activeDeleteChannels.get(chatId) === channel) {
+      activeDeleteChannels.delete(chatId);
+    }
+    void supabase.removeChannel(channel);
+  };
+}
+
+export function deleteMessageForMe(params: {
+  chatId: string;
+  messageId: string;
+  myUid: string;
+}): void {
+  const { chatId, messageId, myUid } = params;
+  addIdToList(`${DELETED_ME_PREFIX}${myUid}_${chatId}`, messageId);
+  emitLocalSync('folio-deleted-sync', { chatId });
+}
+
+export async function deleteMessageForEveryone(params: {
+  chatId: string;
+  messageId: string;
+  myUid: string;
+}): Promise<void> {
+  const { chatId, messageId, myUid } = params;
+  addIdToList(`${DELETED_EVERYONE_PREFIX}${chatId}`, messageId);
+  emitLocalSync('folio-deleted-sync', { chatId });
+
+  const channel = activeDeleteChannels.get(chatId);
+  if (channel) {
+    void channel.send({
+      type: 'broadcast',
+      event: 'delete_everyone',
+      payload: { messageId },
+    });
+  }
+
+  try {
+    const { error } = await supabase
+      .from('messages')
+      .delete()
+      .eq('id', messageId)
+      .eq('sender_uid', myUid);
+
+    if (!error) {
+      const { data: latest } = await supabase
+        .from('messages')
+        .select('kind, text, article_title, created_at')
+        .eq('chat_id', chatId)
+        .order('created_at', { ascending: false })
+        .limit(1);
+
+      const top = latest && latest[0];
+      const preview = top
+        ? formatMessagePreviewText(
+            String(top.text || ''),
+            top.kind === 'article' ? String(top.article_title || '') : undefined
+          )
+        : 'Message unsent';
+
+      await supabase
+        .from('chats')
+        .update({
+          last_message_text: preview.slice(0, 500),
+          last_message_kind: top?.kind === 'article' ? 'article' : 'text',
+        })
+        .eq('chat_id', chatId);
+
+      emitLocalSync('folio-chat-sync', { chatId });
+    }
+  } catch {
+    // Graceful fallback if delete RLS policy is not yet enabled remotely
+  }
+}
+
 export async function markChatAsRead(thread: ChatThread, myUid: string): Promise<void> {
   if (thread.unreadByUid !== myUid) return;
   const { error } = await supabase
@@ -856,11 +1169,7 @@ export async function sendChatMessage(params: {
   const uidB = isMeA ? peer.uid : me.uid;
   const chatId = makeChatId(uidA, uidB);
 
-  const previewText = article
-    ? cleanText
-      ? `${article.title} — ${cleanText}`
-      : `Shared article: ${article.title}`
-    : cleanText;
+  const previewText = formatMessagePreviewText(cleanText, article?.title);
 
   const nowIso = new Date().toISOString();
 

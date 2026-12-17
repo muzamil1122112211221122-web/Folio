@@ -52,6 +52,7 @@ export interface ChatMessage {
   articleExtract: string;
   articleThumbnail: string;
   createdAt: number;
+  reactions?: Record<string, string>;
 }
 
 export interface FriendRequestItem {

@@ -48,6 +48,7 @@ const STORAGE_KEYS = {
   SAVED: 'folio_saved_v1',
   HISTORY: 'folio_history_v1',
   RECENT_SEARCHES: 'folio_recent_searches_v1',
+  LAST_ARTICLE: 'folio_last_article_v1',
 };
 
 const DEFAULT_PREFERENCES: ReaderPreferences = {
@@ -199,8 +200,17 @@ export default function App() {
   const [followers, setFollowers] = useState<FollowEdgeItem[]>([]);
   const [following, setFollowing] = useState<FollowEdgeItem[]>([]);
 
-  // Remember last open article so sharing into Chat works seamlessly
-  const [lastArticle, setLastArticle] = useState<SharedArticlePayload | null>(null);
+  // Remember last open article so sharing into Chat works seamlessly even from Home
+  const [lastArticle, setLastArticle] = useState<SharedArticlePayload | null>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.LAST_ARTICLE);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as SharedArticlePayload;
+      return parsed && typeof parsed.title === 'string' && parsed.title ? parsed : null;
+    } catch {
+      return null;
+    }
+  });
   const [preattachCurrentArticle, setPreattachCurrentArticle] = useState(false);
 
   const loadProfileForUser = useCallback(async (user: User | null) => {
@@ -308,6 +318,14 @@ export default function App() {
   }, [recentSearches]);
 
   useEffect(() => {
+    try {
+      if (lastArticle) {
+        localStorage.setItem(STORAGE_KEYS.LAST_ARTICLE, JSON.stringify(lastArticle));
+      }
+    } catch {}
+  }, [lastArticle]);
+
+  useEffect(() => {
     const onHashChange = () => {
       const next = parseHashRoute(preferences.language);
       setRoute(next);
@@ -348,9 +366,6 @@ export default function App() {
 
   const navigateToTab = useCallback(
     (tab: 'discover' | 'on-this-day' | 'saved' | 'people' | 'chat' | 'profile') => {
-      if (tab !== 'chat') {
-        setLastArticle(null);
-      }
       window.location.hash = tab === 'discover' ? '#discover' : `#${tab}`;
       setRoute((prev) => ({ ...prev, tab, articleTitle: null }));
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -534,6 +549,20 @@ export default function App() {
       (s) => s.title === route.articleTitle && s.language === route.articleLang
     );
 
+  const latestOpenedArticle = useMemo<SharedArticlePayload | null>(() => {
+    if (lastArticle) return lastArticle;
+    const latestHistory = history[0];
+    if (latestHistory) {
+      return {
+        title: latestHistory.title,
+        language: latestHistory.language,
+        description: latestHistory.description,
+        thumbnail: latestHistory.thumbnail,
+      };
+    }
+    return null;
+  }, [lastArticle, history]);
+
   const totalUnreadCount = useMemo(() => {
     if (!profile) return 0;
     return threads.reduce(
@@ -664,7 +693,7 @@ export default function App() {
             <ChatDrawer
               profile={profile}
               threads={threads}
-              currentArticle={lastArticle}
+              currentArticle={latestOpenedArticle}
               preattachCurrentArticle={preattachCurrentArticle}
               initialPeer={chatInitialPeer}
               soundEnabled={preferences.soundEnabled}
