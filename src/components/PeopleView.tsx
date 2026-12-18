@@ -24,6 +24,8 @@ import {
   sendFriendRequest,
   unfollowUser,
 } from '../services/social';
+import { useOnlineUsers } from '../services/presence';
+import { useActiveStoryAuthorUids } from '../services/stories';
 import type {
   FollowEdgeItem,
   FriendRequestItem,
@@ -43,6 +45,8 @@ interface PeopleViewProps {
   soundEnabled: boolean;
   onOpenAuth: (mode: 'login' | 'signup') => void;
   onStartChat: (peer: HandleProfile) => void;
+  onOpenProfile?: (user: HandleProfile) => void;
+  onOpenStory?: (authorUid: string) => void;
 }
 
 export const PeopleView: React.FC<PeopleViewProps> = ({
@@ -55,7 +59,11 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
   soundEnabled,
   onOpenAuth,
   onStartChat,
+  onOpenProfile,
+  onOpenStory,
 }) => {
+  const onlineUids = useOnlineUsers();
+  const activeStoryUids = useActiveStoryAuthorUids(profile?.uid);
   const [tab, setTab] = useState<PeopleTab>('search');
   const [searchQuery, setSearchQuery] = useState('');
   const [results, setResults] = useState<HandleProfile[]>([]);
@@ -273,14 +281,45 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                     key={user.uid}
                     className="folio-glass rounded-2xl p-4 flex items-center justify-between gap-3"
                   >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className="w-11 h-11 rounded-full flex items-center justify-center text-white text-sm font-semibold shrink-0"
-                        style={{ backgroundColor: user.avatarColor }}
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (activeStoryUids.has(user.uid) && onOpenStory) {
+                            onOpenStory(user.uid);
+                          } else {
+                            onOpenProfile?.(user);
+                          }
+                        }}
+                        aria-label={
+                          activeStoryUids.has(user.uid)
+                            ? `View ${user.displayName}'s status`
+                            : `View ${user.displayName}'s profile`
+                        }
+                        className="relative shrink-0 active:scale-95 transition-transform"
                       >
-                        {user.displayName.slice(0, 1).toUpperCase()}
-                      </div>
-                      <div className="min-w-0">
+                        <div
+                          className={`w-11 h-11 rounded-full flex items-center justify-center text-white text-sm font-semibold ${
+                            activeStoryUids.has(user.uid)
+                              ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                              : ''
+                          }`}
+                          style={{ backgroundColor: user.avatarColor }}
+                        >
+                          {user.displayName.slice(0, 1).toUpperCase()}
+                        </div>
+                        {onlineUids.has(user.uid) && (
+                          <span
+                            aria-label="Online"
+                            className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-yellow-400 ring-2 ring-white dark:ring-[#0B0B0B]"
+                          />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenProfile?.(user)}
+                        className="min-w-0 flex-1 text-left hover:opacity-80 transition-opacity"
+                      >
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-sm font-semibold text-black dark:text-white truncate">
                             {user.displayName}
@@ -296,7 +335,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                         ) : followsMe ? (
                           <p className="text-[11px] text-neutral-400 mt-0.5">Follows you</p>
                         ) : null}
-                      </div>
+                      </button>
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -412,22 +451,59 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                   key={req.requestId}
                   className="folio-glass rounded-2xl p-4 flex items-center justify-between gap-3"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div
-                      className="w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-semibold shrink-0"
-                      style={{ backgroundColor: req.fromAvatarColor }}
-                    >
-                      {req.fromDisplayName.slice(0, 1).toUpperCase()}
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-black dark:text-white truncate">
-                        {req.fromDisplayName}
-                      </p>
-                      <p className="text-xs font-mono text-neutral-500 dark:text-neutral-400 truncate">
-                        @{req.fromHandle} wants to connect
-                      </p>
-                    </div>
-                  </div>
+                  {(() => {
+                    const reqUser: HandleProfile = {
+                      uid: req.fromUid,
+                      handle: req.fromHandle,
+                      displayName: req.fromDisplayName,
+                      avatarColor: req.fromAvatarColor,
+                      bio: '',
+                    };
+                    return (
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (activeStoryUids.has(req.fromUid) && onOpenStory) {
+                              onOpenStory(req.fromUid);
+                            } else {
+                              onOpenProfile?.(reqUser);
+                            }
+                          }}
+                          className="relative shrink-0 active:scale-95 transition-transform"
+                        >
+                          <div
+                            className={`w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-semibold ${
+                              activeStoryUids.has(req.fromUid)
+                                ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                                : ''
+                            }`}
+                            style={{ backgroundColor: req.fromAvatarColor }}
+                          >
+                            {req.fromDisplayName.slice(0, 1).toUpperCase()}
+                          </div>
+                          {onlineUids.has(req.fromUid) && (
+                            <span
+                              aria-label="Online"
+                              className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-yellow-400 ring-2 ring-white dark:ring-[#0B0B0B]"
+                            />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenProfile?.(reqUser)}
+                          className="min-w-0 flex-1 text-left hover:opacity-80 transition-opacity"
+                        >
+                          <p className="text-sm font-semibold text-black dark:text-white truncate">
+                            {req.fromDisplayName}
+                          </p>
+                          <p className="text-xs font-mono text-neutral-500 dark:text-neutral-400 truncate">
+                            @{req.fromHandle} wants to connect
+                          </p>
+                        </button>
+                      </div>
+                    );
+                  })()}
 
                   <div className="flex items-center gap-2 shrink-0">
                     <button
@@ -475,22 +551,59 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                   key={req.requestId}
                   className="folio-glass rounded-2xl p-4 flex items-center justify-between gap-3"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div
-                      className="w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-semibold shrink-0"
-                      style={{ backgroundColor: req.toAvatarColor }}
-                    >
-                      {req.toDisplayName.slice(0, 1).toUpperCase()}
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-black dark:text-white truncate">
-                        {req.toDisplayName}
-                      </p>
-                      <p className="text-xs font-mono text-neutral-500 dark:text-neutral-400 truncate">
-                        @{req.toHandle} · Pending
-                      </p>
-                    </div>
-                  </div>
+                  {(() => {
+                    const reqUser: HandleProfile = {
+                      uid: req.toUid,
+                      handle: req.toHandle,
+                      displayName: req.toDisplayName,
+                      avatarColor: req.toAvatarColor,
+                      bio: '',
+                    };
+                    return (
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (activeStoryUids.has(req.toUid) && onOpenStory) {
+                              onOpenStory(req.toUid);
+                            } else {
+                              onOpenProfile?.(reqUser);
+                            }
+                          }}
+                          className="relative shrink-0 active:scale-95 transition-transform"
+                        >
+                          <div
+                            className={`w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-semibold ${
+                              activeStoryUids.has(req.toUid)
+                                ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                                : ''
+                            }`}
+                            style={{ backgroundColor: req.toAvatarColor }}
+                          >
+                            {req.toDisplayName.slice(0, 1).toUpperCase()}
+                          </div>
+                          {onlineUids.has(req.toUid) && (
+                            <span
+                              aria-label="Online"
+                              className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-yellow-400 ring-2 ring-white dark:ring-[#0B0B0B]"
+                            />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenProfile?.(reqUser)}
+                          className="min-w-0 flex-1 text-left hover:opacity-80 transition-opacity"
+                        >
+                          <p className="text-sm font-semibold text-black dark:text-white truncate">
+                            {req.toDisplayName}
+                          </p>
+                          <p className="text-xs font-mono text-neutral-500 dark:text-neutral-400 truncate">
+                            @{req.toHandle} · Pending
+                          </p>
+                        </button>
+                      </div>
+                    );
+                  })()}
 
                   <button
                     type="button"
@@ -539,21 +652,47 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                   key={edge.followId}
                   className="folio-glass rounded-2xl p-4 flex items-center justify-between gap-3"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div
-                      className="w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-semibold shrink-0"
-                      style={{ backgroundColor: edge.followerAvatarColor }}
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (activeStoryUids.has(edge.followerUid) && onOpenStory) {
+                          onOpenStory(edge.followerUid);
+                        } else {
+                          onOpenProfile?.(peer);
+                        }
+                      }}
+                      className="relative shrink-0 active:scale-95 transition-transform"
                     >
-                      {edge.followerDisplayName.slice(0, 1).toUpperCase()}
-                    </div>
-                    <div className="min-w-0">
+                      <div
+                        className={`w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-semibold ${
+                          activeStoryUids.has(edge.followerUid)
+                            ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                            : ''
+                        }`}
+                        style={{ backgroundColor: edge.followerAvatarColor }}
+                      >
+                        {edge.followerDisplayName.slice(0, 1).toUpperCase()}
+                      </div>
+                      {onlineUids.has(edge.followerUid) && (
+                        <span
+                          aria-label="Online"
+                          className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-yellow-400 ring-2 ring-white dark:ring-[#0B0B0B]"
+                        />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenProfile?.(peer)}
+                      className="min-w-0 flex-1 text-left hover:opacity-80 transition-opacity"
+                    >
                       <p className="text-sm font-semibold text-black dark:text-white truncate">
                         {edge.followerDisplayName}
                       </p>
                       <p className="text-xs font-mono text-neutral-500 dark:text-neutral-400 truncate">
                         @{edge.followerHandle}
                       </p>
-                    </div>
+                    </button>
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -634,21 +773,47 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                   key={edge.followId}
                   className="folio-glass rounded-2xl p-4 flex items-center justify-between gap-3"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div
-                      className="w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-semibold shrink-0"
-                      style={{ backgroundColor: edge.followingAvatarColor }}
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (activeStoryUids.has(edge.followingUid) && onOpenStory) {
+                          onOpenStory(edge.followingUid);
+                        } else {
+                          onOpenProfile?.(peer);
+                        }
+                      }}
+                      className="relative shrink-0 active:scale-95 transition-transform"
                     >
-                      {edge.followingDisplayName.slice(0, 1).toUpperCase()}
-                    </div>
-                    <div className="min-w-0">
+                      <div
+                        className={`w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-semibold ${
+                          activeStoryUids.has(edge.followingUid)
+                            ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                            : ''
+                        }`}
+                        style={{ backgroundColor: edge.followingAvatarColor }}
+                      >
+                        {edge.followingDisplayName.slice(0, 1).toUpperCase()}
+                      </div>
+                      {onlineUids.has(edge.followingUid) && (
+                        <span
+                          aria-label="Online"
+                          className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-yellow-400 ring-2 ring-white dark:ring-[#0B0B0B]"
+                        />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenProfile?.(peer)}
+                      className="min-w-0 flex-1 text-left hover:opacity-80 transition-opacity"
+                    >
                       <p className="text-sm font-semibold text-black dark:text-white truncate">
                         {edge.followingDisplayName}
                       </p>
                       <p className="text-xs font-mono text-neutral-500 dark:text-neutral-400 truncate">
                         @{edge.followingHandle}
                       </p>
-                    </div>
+                    </button>
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">

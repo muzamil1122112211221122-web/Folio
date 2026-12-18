@@ -1,6 +1,6 @@
 {
   "name": "Folio",
   "description": "A minimalist, editorial encyclopedia reader powered by open Wikipedia knowledge.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone", "camera"],
   "majorCapabilities": []
 }

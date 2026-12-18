@@ -1,6 +1,8 @@
 import { supabase } from '../lib/supabase';
 
 export type ChatMediaKind = 'image' | 'video';
+export type MediaViewLimit = 1 | 2 | null;
+export type MediaViewsMap = Record<string, number>;
 
 export interface StoredChatMedia {
   id: string;
@@ -29,6 +31,7 @@ export interface ParsedChatMediaItem {
 export interface ParsedChatMediaBundle {
   items: ParsedChatMediaItem[];
   caption: string;
+  viewLimit?: MediaViewLimit;
 }
 
 export interface ParsedChatMedia {
@@ -36,6 +39,7 @@ export interface ParsedChatMedia {
   mediaId: string;
   remoteUrl?: string;
   caption: string;
+  viewLimit?: MediaViewLimit;
 }
 
 const DB_NAME = 'folio_chat_media_v1';
@@ -269,8 +273,16 @@ export async function persistAndShareMedia(
 export function encodeMultiMediaMessageText(params: {
   items: ParsedChatMediaItem[];
   caption?: string;
+  viewLimit?: MediaViewLimit;
+  replyPrefix?: string;
 }): string {
   const cleanCaption = (params.caption || '').trim();
+  const replyLine = params.replyPrefix ? `${params.replyPrefix}\n` : '';
+  const limitPrefix =
+    params.viewLimit === 1 || params.viewLimit === 2
+      ? `[[folio-limit:${params.viewLimit}]]\n`
+      : '';
+  const combinedPrefix = `${replyLine}${limitPrefix}`;
   const withRemoteLines = params.items.map((item) =>
     item.remoteUrl
       ? `[[folio:${item.kind}:${item.mediaId}|${item.remoteUrl}]]`
@@ -279,25 +291,27 @@ export function encodeMultiMediaMessageText(params: {
   const idOnlyLines = params.items.map((item) => `[[folio:${item.kind}:${item.mediaId}]]`);
 
   const maxHeaderLen = cleanCaption
-    ? Math.max(400, 1980 - Math.min(cleanCaption.length, 1000))
-    : 1995;
+    ? Math.max(360, 1980 - combinedPrefix.length - Math.min(cleanCaption.length, 1000))
+    : 1995 - combinedPrefix.length;
   let header = withRemoteLines.join('\n');
   if (header.length > maxHeaderLen) {
     header = idOnlyLines.join('\n');
   }
-  if (header.length > 1995) {
+  if (header.length > 1995 - combinedPrefix.length) {
+    const budget = 1995 - combinedPrefix.length;
     const fitting: string[] = [];
     let len = 0;
     for (const line of idOnlyLines) {
       const nextLen = len + (fitting.length > 0 ? 1 : 0) + line.length;
-      if (nextLen > 1995) break;
+      if (nextLen > budget) break;
       fitting.push(line);
       len = nextLen;
     }
     header = fitting.join('\n');
   }
-  if (!cleanCaption) return header.slice(0, 2000);
-  return `${header}\n${cleanCaption}`.slice(0, 2000);
+  const fullHeader = `${combinedPrefix}${header}`;
+  if (!cleanCaption) return fullHeader.slice(0, 2000);
+  return `${fullHeader}\n${cleanCaption}`.slice(0, 2000);
 }
 
 export function encodeMediaMessageText(params: {
@@ -305,20 +319,122 @@ export function encodeMediaMessageText(params: {
   mediaId: string;
   remoteUrl?: string;
   caption?: string;
+  viewLimit?: MediaViewLimit;
 }): string {
   return encodeMultiMediaMessageText({
     items: [{ kind: params.kind, mediaId: params.mediaId, remoteUrl: params.remoteUrl }],
     caption: params.caption,
+    viewLimit: params.viewLimit,
   });
 }
 
+export interface ParsedReplyMeta {
+  replyToId: string;
+  senderName: string;
+  snippet: string;
+  mediaKind?: 'image' | 'video' | 'article';
+  mediaRef?: string;
+  viewLimit?: MediaViewLimit;
+}
+
+const REPLY_LINE_RE = /^\[\[folio-reply:([^|\]]*)\|([^|\]]*)\|([^|\]]*)(?:\|([^\]]*))?\]\]$/;
+const LEGACY_REPLY_RE = /^↩ ([^\n]+)\n\n([\s\S]+)$/;
+
+export function stripLeadingMediaEmoji(snippet: string): string {
+  return snippet.replace(/^(?:📷|🎬|🖼️)\s*/u, '').trim();
+}
+
+export function encodeReplyPrefix(meta: ParsedReplyMeta): string {
+  const idPart = encodeURIComponent(meta.replyToId.slice(0, 80));
+  const namePart = encodeURIComponent(meta.senderName.slice(0, 48));
+  const snippetPart = encodeURIComponent(stripLeadingMediaEmoji(meta.snippet).slice(0, 80));
+  if (meta.mediaKind) {
+    const refPart = encodeURIComponent((meta.mediaRef || '').slice(0, 180));
+    const limPart = meta.viewLimit === 1 || meta.viewLimit === 2 ? String(meta.viewLimit) : '';
+    const extraPart = encodeURIComponent(`${meta.mediaKind}~${refPart}~${limPart}`);
+    return `[[folio-reply:${idPart}|${namePart}|${snippetPart}|${extraPart}]]`;
+  }
+  return `[[folio-reply:${idPart}|${namePart}|${snippetPart}]]`;
+}
+
+export function stripReplyPrefix(text: string): {
+  reply: ParsedReplyMeta | null;
+  body: string;
+} {
+  if (!text) return { reply: null, body: '' };
+  const firstNl = text.indexOf('\n');
+  const firstLine = (firstNl === -1 ? text : text.slice(0, firstNl)).trim();
+  const match = firstLine.match(REPLY_LINE_RE);
+  if (match) {
+    const safeDecode = (val: string) => {
+      try {
+        return decodeURIComponent(val);
+      } catch {
+        return val;
+      }
+    };
+    let mediaKind: ParsedReplyMeta['mediaKind'];
+    let mediaRef: string | undefined;
+    let viewLimit: MediaViewLimit | undefined;
+    if (match[4]) {
+      const decodedExtra = safeDecode(match[4]);
+      const [rawKind, rawRef, rawLim] = decodedExtra.split('~');
+      if (rawKind === 'image' || rawKind === 'video' || rawKind === 'article') {
+        mediaKind = rawKind;
+      }
+      if (rawRef) {
+        mediaRef = safeDecode(rawRef);
+      }
+      if (rawLim === '1' || rawLim === '2') {
+        viewLimit = Number(rawLim) as 1 | 2;
+      }
+    }
+    return {
+      reply: {
+        replyToId: safeDecode(match[1]),
+        senderName: safeDecode(match[2]),
+        snippet: stripLeadingMediaEmoji(safeDecode(match[3])),
+        mediaKind,
+        mediaRef,
+        viewLimit,
+      },
+      body: firstNl === -1 ? '' : text.slice(firstNl + 1),
+    };
+  }
+
+  const legacy = text.match(LEGACY_REPLY_RE);
+  if (legacy) {
+    return {
+      reply: {
+        replyToId: '',
+        senderName: '',
+        snippet: stripLeadingMediaEmoji(legacy[1].trim()),
+      },
+      body: legacy[2],
+    };
+  }
+
+  return { reply: null, body: text };
+}
+
+const LIMIT_LINE_RE = /^\[\[folio-limit:(1|2)\]\]$/;
 const MEDIA_LINE_RE = /^\[\[folio:(image|video):([^|\]]+)(?:\|([^\]]+))?\]\]$/;
 
 export function parseMediaMessageList(text: string): ParsedChatMediaBundle | null {
   if (!text) return null;
-  const lines = text.split('\n');
-  const items: ParsedChatMediaItem[] = [];
+  const { body } = stripReplyPrefix(text);
+  if (!body) return null;
+  const lines = body.split('\n');
   let idx = 0;
+  let viewLimit: MediaViewLimit = null;
+
+  const limitMatch = lines[0]?.trim().match(LIMIT_LINE_RE);
+  if (limitMatch) {
+    viewLimit = Number(limitMatch[1]) as 1 | 2;
+    idx = 1;
+  }
+
+  const items: ParsedChatMediaItem[] = [];
   while (idx < lines.length) {
     const match = lines[idx].trim().match(MEDIA_LINE_RE);
     if (!match) break;
@@ -331,7 +447,7 @@ export function parseMediaMessageList(text: string): ParsedChatMediaBundle | nul
   }
   if (items.length === 0) return null;
   const caption = lines.slice(idx).join('\n').trim();
-  return { items, caption };
+  return { items, caption, viewLimit };
 }
 
 export function parseMediaMessageText(text: string): ParsedChatMedia | null {
@@ -343,31 +459,184 @@ export function parseMediaMessageText(text: string): ParsedChatMedia | null {
     mediaId: first.mediaId,
     remoteUrl: first.remoteUrl,
     caption: bundle.caption,
+    viewLimit: bundle.viewLimit ?? null,
   };
 }
 
 export function formatMessagePreviewText(text: string, articleTitle?: string): string {
-  const bundle = parseMediaMessageList(text);
+  const { body } = stripReplyPrefix(text);
+  const bundle = parseMediaMessageList(body);
   if (bundle) {
     const count = bundle.items.length;
+    const allImages = bundle.items.every((i) => i.kind === 'image');
+    const allVideos = bundle.items.every((i) => i.kind === 'video');
     let label: string;
-    if (count === 1) {
-      label = bundle.items[0].kind === 'image' ? '📷 Photo' : '🎬 Video';
-    } else {
-      const allImages = bundle.items.every((i) => i.kind === 'image');
-      const allVideos = bundle.items.every((i) => i.kind === 'video');
-      if (allImages) {
-        label = `📷 ${count} Photos`;
+    if (bundle.viewLimit === 1 || bundle.viewLimit === 2) {
+      const prefix = bundle.viewLimit === 1 ? 'View-once' : '2×';
+      if (count === 1) {
+        label = bundle.items[0].kind === 'image' ? `${prefix} Photo` : `${prefix} Video`;
+      } else if (allImages) {
+        label = `${prefix} ${count} Photos`;
       } else if (allVideos) {
-        label = `🎬 ${count} Videos`;
+        label = `${prefix} ${count} Videos`;
       } else {
-        label = `🖼️ ${count} Media`;
+        label = `${prefix} ${count} Media`;
       }
+    } else if (count === 1) {
+      label = bundle.items[0].kind === 'image' ? 'Photo' : 'Video';
+    } else if (allImages) {
+      label = `${count} Photos`;
+    } else if (allVideos) {
+      label = `${count} Videos`;
+    } else {
+      label = `${count} Media`;
     }
     return bundle.caption ? `${label} — ${bundle.caption}` : label;
   }
   if (articleTitle) {
-    return text ? `${articleTitle} — ${text}` : `Shared article: ${articleTitle}`;
+    return body ? `${articleTitle} — ${body}` : `Article: ${articleTitle}`;
   }
-  return text;
+  return body;
 }
+
+function inferFileExtension(src: string, kind: ChatMediaKind): string {
+  if (src.startsWith('data:')) {
+    const mimeMatch = src.slice(5, 48).match(/^([a-z0-9/+.-]+);/i);
+    const mime = mimeMatch?.[1]?.toLowerCase() || '';
+    if (mime.includes('png')) return 'png';
+    if (mime.includes('webp')) return 'webp';
+    if (mime.includes('gif')) return 'gif';
+    if (mime.includes('webm')) return 'webm';
+    if (mime.includes('quicktime') || mime.includes('mov')) return 'mov';
+    if (mime.includes('mp4')) return 'mp4';
+    if (mime.includes('jpeg') || mime.includes('jpg')) return 'jpg';
+  }
+  const cleanUrl = src.split('?')[0].split('#')[0];
+  const extMatch = cleanUrl.match(/\.([a-z0-9]{2,5})$/i);
+  if (extMatch) return extMatch[1].toLowerCase();
+  return kind === 'image' ? 'jpg' : 'mp4';
+}
+
+export async function saveMediaToDevice(
+  src: string,
+  kind: ChatMediaKind,
+  suggestedName?: string
+): Promise<boolean> {
+  if (!src || typeof document === 'undefined') return false;
+
+  const ext = inferFileExtension(src, kind);
+  const safeBase = (suggestedName || `folio-${kind}-${Date.now()}`)
+    .replace(/\.[^.]+$/, '')
+    .replace(/[^a-z0-9_-]+/gi, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  const filename = `${safeBase || `folio-${kind}`}.${ext}`;
+
+  const triggerDownload = (href: string) => {
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = filename;
+    a.rel = 'noopener noreferrer';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    window.setTimeout(() => {
+      a.remove();
+    }, 150);
+  };
+
+  if (src.startsWith('data:') || src.startsWith('blob:')) {
+    triggerDownload(src);
+    return true;
+  }
+
+  try {
+    const res = await fetch(src);
+    if (!res.ok) throw new Error('Fetch failed');
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    triggerDownload(objUrl);
+    window.setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+    return true;
+  } catch {
+    triggerDownload(src);
+    return true;
+  }
+}
+
+const MEDIA_VIEWS_PREFIX = 'folio_media_views_v1_';
+
+function mediaViewsStorageKey(chatId: string, uid: string): string {
+  return `${MEDIA_VIEWS_PREFIX}${uid}_${chatId}`;
+}
+
+export function readMediaViewsMap(chatId: string, uid: string): MediaViewsMap {
+  if (typeof window === 'undefined' || !chatId || !uid) return {};
+  try {
+    const raw = window.localStorage.getItem(mediaViewsStorageKey(chatId, uid));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: MediaViewsMap = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        out[k] = Math.floor(v);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function incrementMediaViewCount(
+  chatId: string,
+  uid: string,
+  messageId: string
+): number {
+  if (!chatId || !uid || !messageId) return 0;
+  const current = readMediaViewsMap(chatId, uid);
+  const nextCount = (current[messageId] || 0) + 1;
+  current[messageId] = nextCount;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(mediaViewsStorageKey(chatId, uid), JSON.stringify(current));
+    } catch {
+      // Ignore storage quota errors
+    }
+    window.dispatchEvent(
+      new CustomEvent('folio-media-view-sync', { detail: { chatId, uid } })
+    );
+  }
+  return nextCount;
+}
+
+export function subscribeMediaViewCounts(
+  chatId: string,
+  uid: string,
+  onData: (map: MediaViewsMap) => void
+): () => void {
+  onData(readMediaViewsMap(chatId, uid));
+  if (typeof window === 'undefined') return () => {};
+
+  const targetKey = mediaViewsStorageKey(chatId, uid);
+  const onSync = (e: Event) => {
+    const detail = (e as CustomEvent<{ chatId?: string; uid?: string }>).detail;
+    if (!detail || (detail.chatId === chatId && detail.uid === uid)) {
+      onData(readMediaViewsMap(chatId, uid));
+    }
+  };
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === targetKey) {
+      onData(readMediaViewsMap(chatId, uid));
+    }
+  };
+
+  window.addEventListener('folio-media-view-sync', onSync);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener('folio-media-view-sync', onSync);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+

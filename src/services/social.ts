@@ -647,33 +647,19 @@ export async function acceptFriendRequest(req: FriendRequestItem, me: UserProfil
   }
 
   const incomingFollowId = `${req.fromUid}_${me.uid}`;
-  const reciprocalFollowId = `${me.uid}_${req.fromUid}`;
 
   const { error: followErr } = await supabase.from('follows').upsert(
-    [
-      {
-        follow_id: incomingFollowId,
-        follower_uid: req.fromUid,
-        following_uid: me.uid,
-        follower_handle: req.fromHandle,
-        following_handle: me.handle,
-        follower_display_name: req.fromDisplayName.slice(0, 60),
-        following_display_name: me.displayName.slice(0, 60),
-        follower_avatar_color: req.fromAvatarColor.slice(0, 24),
-        following_avatar_color: me.avatarColor.slice(0, 24),
-      },
-      {
-        follow_id: reciprocalFollowId,
-        follower_uid: me.uid,
-        following_uid: req.fromUid,
-        follower_handle: me.handle,
-        following_handle: req.fromHandle,
-        follower_display_name: me.displayName.slice(0, 60),
-        following_display_name: req.fromDisplayName.slice(0, 60),
-        follower_avatar_color: me.avatarColor.slice(0, 24),
-        following_avatar_color: req.fromAvatarColor.slice(0, 24),
-      },
-    ],
+    {
+      follow_id: incomingFollowId,
+      follower_uid: req.fromUid,
+      following_uid: me.uid,
+      follower_handle: req.fromHandle,
+      following_handle: me.handle,
+      follower_display_name: req.fromDisplayName.slice(0, 60),
+      following_display_name: me.displayName.slice(0, 60),
+      follower_avatar_color: req.fromAvatarColor.slice(0, 24),
+      following_avatar_color: me.avatarColor.slice(0, 24),
+    },
     { onConflict: 'follow_id' }
   );
 

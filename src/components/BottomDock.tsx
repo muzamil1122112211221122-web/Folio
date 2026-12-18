@@ -2,6 +2,7 @@ import React from 'react';
 import { Home, Search, Send, Share2, User } from 'lucide-react';
 import { useDraggablePill } from '../hooks/useDraggablePill';
 import { useScrollCompact } from '../hooks/useScrollCompact';
+import { useActiveStoryAuthorUids } from '../services/stories';
 import type { ActiveTab } from './Header';
 import type { UserProfile } from '../types/social';
 
@@ -45,6 +46,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onOpenAccount,
 }) => {
   const scrollCompact = useScrollCompact();
+  const activeStoryUids = useActiveStoryAuthorUids(profile?.uid);
 
   const dockKeys = hasActiveArticle ? ARTICLE_DOCK_KEYS : BASE_DOCK_KEYS;
 
@@ -155,21 +157,18 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   : 'text-neutral-700 dark:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/10'
               }`}
             >
-              <Send className="shrink-0 w-[17px] h-[17px]" strokeWidth={2.1} />
+              <span className="relative inline-flex shrink-0">
+                <Send className="w-[17px] h-[17px]" strokeWidth={2.1} />
+                {unreadCount > 0 && (
+                  <span
+                    aria-label="Unread messages"
+                    className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-yellow-400 ring-[1.5px] ring-white/90 dark:ring-neutral-900/90"
+                  />
+                )}
+              </span>
               <span className="hidden sm:inline-block whitespace-nowrap text-xs font-medium">
                 Chat
               </span>
-              {unreadCount > 0 && (
-                <span
-                  className={`min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-semibold flex items-center justify-center tabular-nums ${
-                    visualKey === 'chat'
-                      ? 'bg-white text-black dark:bg-black dark:text-white'
-                      : 'bg-black text-white dark:bg-white dark:text-black'
-                  }`}
-                >
-                  {unreadCount > 9 ? '9+' : unreadCount}
-                </span>
-              )}
             </button>
 
             {/* Quick Send Current Article when reading */}
@@ -236,7 +235,11 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               {profile ? (
                 <>
                   <span
-                    className="w-7 h-7 rounded-full flex items-center justify-center text-white text-xs font-semibold shrink-0 ring-1 ring-white/30"
+                    className={`w-7 h-7 rounded-full flex items-center justify-center text-white text-xs font-semibold shrink-0 ${
+                      activeStoryUids.has(profile.uid)
+                        ? 'ring-2 ring-yellow-400 ring-offset-1 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                        : 'ring-1 ring-white/30'
+                    }`}
                     style={{ backgroundColor: profile.avatarColor }}
                   >
                     {profile.displayName.slice(0, 1).toUpperCase()}

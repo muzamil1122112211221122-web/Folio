@@ -6,10 +6,13 @@ import {
   Edit3,
   Loader2,
   LogOut,
+  Plus,
   Users,
   X,
 } from 'lucide-react';
 import { fetchArticleSummary } from '../services/wikipedia';
+import { useOnlineUsers } from '../services/presence';
+import { useActiveStoryAuthorUids } from '../services/stories';
 import { AVATAR_COLORS, updateAccountProfile } from '../services/social';
 import type { FollowEdgeItem, UserProfile } from '../types/social';
 import type { HistoryArticleItem, SavedArticleItem } from '../types/wiki';
@@ -26,6 +29,8 @@ interface ProfileViewProps {
   onRemoveHistory?: (title: string, lang: string) => void;
   onOpenPeople: () => void;
   onDiscover: () => void;
+  onOpenStory?: () => void;
+  onAddStory?: () => void;
   onProfileUpdated: (next: UserProfile) => void;
   onLogout: () => void;
 }
@@ -67,9 +72,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onRemoveHistory,
   onOpenPeople,
   onDiscover,
+  onOpenStory,
+  onAddStory,
   onProfileUpdated,
   onLogout,
 }) => {
+  const onlineUids = useOnlineUsers();
+  const activeStoryUids = useActiveStoryAuthorUids(profile.uid);
   const [gridTab, setGridTab] = useState<ProfileGridTab>('read');
   const [editing, setEditing] = useState(false);
   const [displayName, setDisplayName] = useState(profile.displayName);
@@ -174,12 +183,49 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       {/* Instagram-style Full Page Profile Header */}
       <section className="folio-glass rounded-3xl p-5 sm:p-7 space-y-5">
         <div className="flex items-center gap-5 sm:gap-8">
-          {/* Large Avatar */}
-          <div
-            className="w-20 h-20 sm:w-24 sm:h-24 rounded-full flex items-center justify-center text-white text-2xl sm:text-3xl font-semibold shrink-0 ring-4 ring-white/70 dark:ring-white/10 shadow-lg"
-            style={{ backgroundColor: avatarColor }}
-          >
-            {profile.displayName.slice(0, 1).toUpperCase()}
+          {/* Large Avatar (Tap to view status or add one) */}
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (activeStoryUids.has(profile.uid)) {
+                  onOpenStory?.();
+                } else {
+                  onAddStory?.();
+                }
+              }}
+              aria-label={
+                activeStoryUids.has(profile.uid) ? 'View your status' : 'Add status'
+              }
+              className="block rounded-full active:scale-95 transition-transform focus:outline-none"
+            >
+              <div
+                className={`w-20 h-20 sm:w-24 sm:h-24 rounded-full flex items-center justify-center text-white text-2xl sm:text-3xl font-semibold shadow-lg ${
+                  activeStoryUids.has(profile.uid)
+                    ? 'ring-[3px] ring-yellow-400 ring-offset-[3px] ring-offset-white dark:ring-offset-[#0B0B0B]'
+                    : 'ring-4 ring-white/70 dark:ring-white/10'
+                }`}
+                style={{ backgroundColor: avatarColor }}
+              >
+                {profile.displayName.slice(0, 1).toUpperCase()}
+              </div>
+            </button>
+            {onAddStory && (
+              <button
+                type="button"
+                onClick={onAddStory}
+                aria-label="Create new status"
+                className="absolute -top-0.5 -right-0.5 w-6 h-6 rounded-full bg-yellow-400 text-[#1A1604] ring-2 ring-white dark:ring-[#0B0B0B] flex items-center justify-center shadow-sm active:scale-90 transition-transform"
+              >
+                <Plus className="w-3.5 h-3.5 stroke-[2.75]" />
+              </button>
+            )}
+            {onlineUids.has(profile.uid) && (
+              <span
+                aria-label="Online"
+                className="pointer-events-none absolute bottom-0.5 right-0.5 w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full bg-yellow-400 ring-[3px] ring-white dark:ring-[#0B0B0B]"
+              />
+            )}
           </div>
 
           {/* Instagram-style Stats Row */}

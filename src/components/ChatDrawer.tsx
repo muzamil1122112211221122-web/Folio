@@ -10,11 +10,15 @@ import {
   ChevronRight,
   Copy,
   CornerUpLeft,
+  Download,
   EyeOff,
   Forward,
   Image as ImageIcon,
+  Infinity as InfinityIcon,
   Loader2,
+  Lock,
   MessageCircle,
+  Phone,
   Play,
   Plus,
   Search,
@@ -40,17 +44,29 @@ import {
 } from '../services/social';
 import {
   encodeMultiMediaMessageText,
+  encodeReplyPrefix,
   formatMessagePreviewText,
   getChatMediaLocal,
+  incrementMediaViewCount,
   parseMediaMessageList,
   parseMediaMessageText,
   persistAndShareMedia,
   prepareMediaAttachment,
   saveChatMediaLocal,
+  saveMediaToDevice,
+  stripLeadingMediaEmoji,
+  stripReplyPrefix,
   subscribeChatMedia,
+  subscribeMediaViewCounts,
+  type MediaViewLimit,
+  type MediaViewsMap,
   type ParsedChatMediaItem,
+  type ParsedReplyMeta,
   type PendingMediaAttachment,
 } from '../services/media';
+import { useOnlineUsers } from '../services/presence';
+import { useActiveStoryAuthorUids } from '../services/stories';
+import type { CallMode } from '../services/calls';
 import type {
   ChatMessage,
   ChatThread,
@@ -58,6 +74,7 @@ import type {
   SharedArticlePayload,
   UserProfile,
 } from '../types/social';
+import { StoriesStrip } from './StoriesStrip';
 import { playMessageSendSound } from '../utils/sound';
 
 const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '🙏', '👍'] as const;
@@ -75,7 +92,11 @@ interface ChatDrawerProps {
   soundEnabled: boolean;
   keyboardOpen?: boolean;
   onThreadActiveChange?: (active: boolean) => void;
+  onOpenUserProfile?: (user: HandleProfile) => void;
+  onOpenStoryAuthor?: (authorUid: string) => void;
+  onOpenStoryComposer?: () => void;
   onOpenArticle: (title: string, language?: string) => void;
+  onStartCall?: (peer: HandleProfile, mode: CallMode) => void;
   onClearPreattach: () => void;
   onClearInitialPeer: () => void;
 }
@@ -136,16 +157,46 @@ function formatTinyClock(ms: number): string {
   return `${h}:${m}`;
 }
 
-function buildUnifiedSentBubblePath(w: number, h: number, withTail: boolean): string {
+function buildUnifiedBubblePath(
+  w: number,
+  h: number,
+  side: 'sent' | 'received',
+  withTail: boolean
+): string {
   const maxR = h > 68 ? 16 : 20;
   const r = Math.max(8, Math.min(maxR, h * 0.5, w * 0.48, Math.max(10, w - 16)));
+  const ox = side === 'received' && withTail ? 7 : 0;
+
   if (!withTail) {
+    return (
+      `M ${ox + r} 0 ` +
+      `L ${ox + w - r} 0 ` +
+      `A ${r} ${r} 0 0 1 ${ox + w} ${r} ` +
+      `L ${ox + w} ${h - r} ` +
+      `A ${r} ${r} 0 0 1 ${ox + w - r} ${h} ` +
+      `L ${ox + r} ${h} ` +
+      `A ${r} ${r} 0 0 1 ${ox} ${h - r} ` +
+      `L ${ox} ${r} ` +
+      `A ${r} ${r} 0 0 1 ${ox + r} 0 Z`
+    );
+  }
+
+  const tailStartY = Math.max(r, h - 15);
+
+  if (side === 'sent') {
+    const tailJoinX = Math.max(r + 1, w - 14);
+    const tuckX = Math.max(tailJoinX + 3, w - 4.8);
+    const tuckQCtrlX = (tailJoinX + tuckX) * 0.5;
+    const tipX = w + 6.5;
+
     return (
       `M ${r} 0 ` +
       `L ${w - r} 0 ` +
       `A ${r} ${r} 0 0 1 ${w} ${r} ` +
-      `L ${w} ${h - r} ` +
-      `A ${r} ${r} 0 0 1 ${w - r} ${h} ` +
+      `L ${w} ${tailStartY} ` +
+      `C ${w} ${h - 5.5}, ${w + 2} ${h - 1.5}, ${tipX} ${h} ` +
+      `C ${w + 2} ${h}, ${w - 2.2} ${h - 0.8}, ${tuckX} ${h - 3.2} ` +
+      `Q ${tuckQCtrlX} ${h}, ${tailJoinX} ${h} ` +
       `L ${r} ${h} ` +
       `A ${r} ${r} 0 0 1 0 ${h - r} ` +
       `L 0 ${r} ` +
@@ -153,35 +204,38 @@ function buildUnifiedSentBubblePath(w: number, h: number, withTail: boolean): st
     );
   }
 
-  const tailJoinX = Math.max(r + 1, w - 14);
-  const tuckX = Math.max(tailJoinX + 3, w - 4.8);
+  const tailJoinLocal = Math.min(w - r - 1, 14);
+  const tuckLocal = Math.min(tailJoinLocal - 3, 4.8);
+  const tailJoinX = ox + tailJoinLocal;
+  const tuckX = ox + tuckLocal;
   const tuckQCtrlX = (tailJoinX + tuckX) * 0.5;
-  const tailStartY = Math.max(r, h - 15);
-  const tipX = w + 6.5;
+  const tipX = ox - 6.5;
 
   return (
-    `M ${r} 0 ` +
-    `L ${w - r} 0 ` +
-    `A ${r} ${r} 0 0 1 ${w} ${r} ` +
-    `L ${w} ${tailStartY} ` +
-    `C ${w} ${h - 5.5}, ${w + 2} ${h - 1.5}, ${tipX} ${h} ` +
-    `C ${w + 2} ${h}, ${w - 2.2} ${h - 0.8}, ${tuckX} ${h - 3.2} ` +
-    `Q ${tuckQCtrlX} ${h}, ${tailJoinX} ${h} ` +
-    `L ${r} ${h} ` +
-    `A ${r} ${r} 0 0 1 0 ${h - r} ` +
-    `L 0 ${r} ` +
-    `A ${r} ${r} 0 0 1 ${r} 0 Z`
+    `M ${ox + r} 0 ` +
+    `L ${ox + w - r} 0 ` +
+    `A ${r} ${r} 0 0 1 ${ox + w} ${r} ` +
+    `L ${ox + w} ${h - r} ` +
+    `A ${r} ${r} 0 0 1 ${ox + w - r} ${h} ` +
+    `L ${tailJoinX} ${h} ` +
+    `Q ${tuckQCtrlX} ${h}, ${tuckX} ${h - 3.2} ` +
+    `C ${ox + 2.2} ${h - 0.8}, ${ox - 2} ${h}, ${tipX} ${h} ` +
+    `C ${ox - 2} ${h - 1.5}, ${ox} ${h - 5.5}, ${ox} ${tailStartY} ` +
+    `L ${ox} ${r} ` +
+    `A ${r} ${r} 0 0 1 ${ox + r} 0 Z`
   );
 }
 
-interface UnifiedSentBubbleProps {
+interface UnifiedBubbleProps {
+  side: 'sent' | 'received';
   withTail?: boolean;
   className?: string;
   onClick?: () => void;
   children: React.ReactNode;
 }
 
-const UnifiedSentBubble: React.FC<UnifiedSentBubbleProps> = ({
+const UnifiedBubble: React.FC<UnifiedBubbleProps> = ({
+  side,
   withTail = true,
   className = '',
   onClick,
@@ -210,19 +264,32 @@ const UnifiedSentBubble: React.FC<UnifiedSentBubbleProps> = ({
 
   const bubblePath = useMemo(() => {
     if (size.w <= 0 || size.h <= 0) return '';
-    return buildUnifiedSentBubblePath(size.w, size.h, withTail);
-  }, [size.w, size.h, withTail]);
+    return buildUnifiedBubblePath(size.w, size.h, side, withTail);
+  }, [size.w, size.h, side, withTail]);
 
-  const fallbackClass = size.w === 0 ? 'folio-glass-yellow rounded-3xl rounded-br-[4px]' : '';
+  const isSent = side === 'sent';
+  const fallbackClass =
+    size.w === 0
+      ? isSent
+        ? 'folio-glass-yellow rounded-3xl rounded-br-[4px]'
+        : 'folio-glass-subtle rounded-3xl rounded-bl-[4px]'
+      : '';
+
+  const leftOffset = !isSent && withTail ? -7 : 0;
+  const fillWidth = withTail ? size.w + 7 : size.w;
+  const svgWidth = size.w + (withTail ? 9 : 2);
 
   const backdropLayer =
     bubblePath && size.w > 0 && size.h > 0 ? (
       <>
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute top-0 left-0 folio-glass-yellow-fill"
+          className={`pointer-events-none absolute top-0 ${
+            isSent ? 'folio-glass-yellow-fill' : 'folio-glass-neutral-fill'
+          }`}
           style={{
-            width: withTail ? size.w + 7 : size.w,
+            left: leftOffset,
+            width: fillWidth,
             height: size.h,
             clipPath: `path('${bubblePath}')`,
             WebkitClipPath: `path('${bubblePath}')`,
@@ -230,10 +297,13 @@ const UnifiedSentBubble: React.FC<UnifiedSentBubbleProps> = ({
         />
         <svg
           aria-hidden="true"
-          width={size.w + (withTail ? 9 : 2)}
+          width={svgWidth}
           height={size.h + 2}
-          viewBox={`-1 -1 ${size.w + (withTail ? 9 : 2)} ${size.h + 2}`}
-          className="pointer-events-none absolute -top-[1px] -left-[1px] overflow-visible folio-sent-svg-shadow"
+          viewBox={`-1 -1 ${svgWidth} ${size.h + 2}`}
+          style={{ left: leftOffset - 1 }}
+          className={`pointer-events-none absolute -top-[1px] overflow-visible ${
+            isSent ? 'folio-sent-svg-shadow' : 'folio-received-svg-shadow'
+          }`}
         >
           <defs>
             <clipPath id={clipUid}>
@@ -246,14 +316,14 @@ const UnifiedSentBubble: React.FC<UnifiedSentBubbleProps> = ({
             fill="none"
             strokeWidth="2.2"
             clipPath={`url(#${clipUid})`}
-            className="folio-glass-yellow-inner-rim"
+            className={isSent ? 'folio-glass-yellow-inner-rim' : 'folio-glass-neutral-inner-rim'}
           />
           {/* Delicate outer glass hairline border */}
           <path
             d={bubblePath}
             fill="none"
             strokeWidth="1"
-            className="folio-glass-yellow-border"
+            className={isSent ? 'folio-glass-yellow-border' : 'folio-glass-neutral-border'}
           />
         </svg>
       </>
@@ -282,6 +352,21 @@ const UnifiedSentBubble: React.FC<UnifiedSentBubbleProps> = ({
   );
 };
 
+interface UnifiedSideBubbleProps {
+  withTail?: boolean;
+  className?: string;
+  onClick?: () => void;
+  children: React.ReactNode;
+}
+
+const UnifiedSentBubble: React.FC<UnifiedSideBubbleProps> = (props) => (
+  <UnifiedBubble side="sent" {...props} />
+);
+
+const UnifiedReceivedBubble: React.FC<UnifiedSideBubbleProps> = (props) => (
+  <UnifiedBubble side="received" {...props} />
+);
+
 interface LightboxMediaEntry {
   kind: 'image' | 'video';
   src: string;
@@ -292,14 +377,24 @@ interface ChatMediaViewProps {
   items: ParsedChatMediaItem[];
   caption?: string;
   isMine: boolean;
-  onOpenMedia?: (entries: LightboxMediaEntry[], index: number) => void;
+  viewLimit?: MediaViewLimit;
+  viewsUsed?: number;
+  isPreviewOnly?: boolean;
+  onOpenMedia?: (entries: LightboxMediaEntry[], index: number, allowSave: boolean) => void;
+  onOpenLimitedMedia?: (items: ParsedChatMediaItem[], caption?: string) => void;
+  onSavedToast?: (msg: string) => void;
 }
 
 const ChatMediaView: React.FC<ChatMediaViewProps> = ({
   items,
   caption,
   isMine,
+  viewLimit = null,
+  viewsUsed = 0,
+  isPreviewOnly = false,
   onOpenMedia,
+  onOpenLimitedMedia,
+  onSavedToast,
 }) => {
   const [srcMap, setSrcMap] = useState<Record<string, string>>(() => {
     const initial: Record<string, string> = {};
@@ -308,8 +403,11 @@ const ChatMediaView: React.FC<ChatMediaViewProps> = ({
     }
     return initial;
   });
+  const [savingMedia, setSavingMedia] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
 
   useEffect(() => {
+    if (viewLimit === 1 || viewLimit === 2) return;
     let active = true;
     const itemIds = new Set(items.map((i) => i.mediaId));
 
@@ -343,7 +441,113 @@ const ChatMediaView: React.FC<ChatMediaViewProps> = ({
       active = false;
       window.removeEventListener('folio-media-sync', onMediaSync);
     };
-  }, [items]);
+  }, [items, viewLimit]);
+
+  if (viewLimit === 1 || viewLimit === 2) {
+    const count = items.length;
+    const allImages = items.every((i) => i.kind === 'image');
+    const allVideos = items.every((i) => i.kind === 'video');
+    const mediaLabel =
+      count === 1
+        ? items[0].kind === 'image'
+          ? 'Photo'
+          : 'Video'
+        : allImages
+          ? `${count} Photos`
+          : allVideos
+            ? `${count} Videos`
+            : `${count} Media`;
+    const primaryKind = items[0]?.kind || 'image';
+
+    if (isMine) {
+      return (
+        <div className="space-y-1.5 min-w-[164px] px-1 py-0.5">
+          <div className="flex items-center gap-2.5">
+            <div className="w-7 h-7 rounded-full border-[1.5px] border-dashed border-amber-950/45 dark:border-amber-200/55 flex items-center justify-center text-[11px] font-bold tabular-nums shrink-0">
+              {viewLimit}
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-semibold">
+                {primaryKind === 'image' ? (
+                  <ImageIcon className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                ) : (
+                  <Video className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                )}
+                <span>{mediaLabel}</span>
+              </div>
+              <p className="text-[10px] opacity-70 leading-tight">
+                {viewLimit === 1 ? 'View once · Sent' : 'View twice · Sent'}
+              </p>
+            </div>
+          </div>
+          {caption && (
+            <p className="text-sm leading-relaxed break-words text-[#1A1604] dark:text-[#FEF9C3]">
+              {caption}
+            </p>
+          )}
+        </div>
+      );
+    }
+
+    const remaining = Math.max(0, viewLimit - viewsUsed);
+    if (remaining === 0) {
+      return (
+        <div className="space-y-1.5 min-w-[164px] px-1 py-0.5">
+          <div className="flex items-center gap-2.5 opacity-60">
+            <div className="w-7 h-7 rounded-full bg-black/10 dark:bg-white/10 flex items-center justify-center shrink-0">
+              <EyeOff className="w-3.5 h-3.5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold">Opened</p>
+              <p className="text-[10px] opacity-80 leading-tight">{mediaLabel}</p>
+            </div>
+          </div>
+          {caption && (
+            <p className="text-sm leading-relaxed break-words text-black dark:text-white">
+              {caption}
+            </p>
+          )}
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-1.5 min-w-[176px]">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenLimitedMedia?.(items, caption);
+          }}
+          className="w-full text-left px-1.5 py-1 rounded-xl flex items-center gap-2.5 hover:bg-black/[0.05] dark:hover:bg-white/[0.07] active:scale-[0.98] transition-all"
+        >
+          <div className="w-8 h-8 rounded-full border-[1.5px] border-dashed border-black/45 dark:border-white/55 flex items-center justify-center text-xs font-bold tabular-nums shrink-0 text-black dark:text-white">
+            {remaining}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-black dark:text-white">
+              {primaryKind === 'image' ? (
+                <ImageIcon className="w-3.5 h-3.5 shrink-0 opacity-80" />
+              ) : (
+                <Video className="w-3.5 h-3.5 shrink-0 opacity-80" />
+              )}
+              <span>{mediaLabel}</span>
+            </div>
+            <p className="text-[10px] text-neutral-600 dark:text-neutral-300 leading-tight mt-0.5">
+              {viewLimit === 1
+                ? 'View once · Tap to open'
+                : `Tap to open · ${remaining} of 2 left`}
+            </p>
+          </div>
+        </button>
+        {caption && (
+          <p className="text-sm leading-relaxed break-words px-1 text-black dark:text-white">
+            {caption}
+          </p>
+        )}
+      </div>
+    );
+  }
 
   const openAtIndex = (clickedItemIdx: number) => {
     if (!onOpenMedia) return;
@@ -362,9 +566,37 @@ const ChatMediaView: React.FC<ChatMediaViewProps> = ({
       });
     });
     if (entries.length > 0) {
-      onOpenMedia(entries, targetGalleryIdx);
+      onOpenMedia(entries, targetGalleryIdx, true);
     }
   };
+
+  const resolvedEntries = items
+    .map((item, idx) => ({
+      kind: item.kind,
+      src: srcMap[item.mediaId] || item.remoteUrl || '',
+      name: `folio-${item.kind}-${idx + 1}`,
+    }))
+    .filter((entry) => Boolean(entry.src));
+
+  const handleSaveReceivedMedia = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (savingMedia || resolvedEntries.length === 0) return;
+    setSavingMedia(true);
+    try {
+      for (const entry of resolvedEntries) {
+        await saveMediaToDevice(entry.src, entry.kind, entry.name);
+      }
+      setJustSaved(true);
+      onSavedToast?.(
+        resolvedEntries.length > 1 ? `Saved ${resolvedEntries.length} items` : 'Saved to device'
+      );
+      window.setTimeout(() => setJustSaved(false), 1800);
+    } finally {
+      setSavingMedia(false);
+    }
+  };
+
+  const showSaveRow = !isMine && !isPreviewOnly && resolvedEntries.length > 0;
 
   if (items.length === 1) {
     const item = items[0];
@@ -383,7 +615,10 @@ const ChatMediaView: React.FC<ChatMediaViewProps> = ({
         ) : item.kind === 'image' ? (
           <button
             type="button"
-            onClick={() => openAtIndex(0)}
+            onClick={(e) => {
+              e.stopPropagation();
+              openAtIndex(0);
+            }}
             className="block rounded-xl overflow-hidden focus:outline-none"
           >
             <img
@@ -393,23 +628,62 @@ const ChatMediaView: React.FC<ChatMediaViewProps> = ({
             />
           </button>
         ) : (
-          <video
-            src={src}
-            controls
-            playsInline
-            preload="metadata"
-            className="max-h-72 w-full max-w-[260px] rounded-xl bg-black/25 block"
-          />
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              openAtIndex(0);
+            }}
+            aria-label="Play video"
+            className="relative block rounded-xl overflow-hidden bg-black/30 focus:outline-none group"
+          >
+            <video
+              src={src}
+              muted
+              playsInline
+              preload="metadata"
+              className="max-h-72 w-full max-w-[260px] object-cover rounded-xl block"
+            />
+            <div className="absolute inset-0 bg-black/25 flex items-center justify-center group-active:scale-95 transition-transform">
+              <div className="w-11 h-11 rounded-full bg-black/55 backdrop-blur-sm border border-white/25 flex items-center justify-center text-white shadow-lg">
+                <Play className="w-5 h-5 fill-white ml-0.5" />
+              </div>
+            </div>
+          </button>
         )}
 
-        {caption && (
-          <p
-            className={`text-sm leading-relaxed break-words ${
-              isMine ? 'text-[#1A1604] dark:text-[#FEF9C3]' : 'text-black dark:text-white'
-            }`}
-          >
-            {caption}
-          </p>
+        {(caption || showSaveRow) && (
+          <div className="flex items-end justify-between gap-2">
+            {caption ? (
+              <p
+                className={`text-sm leading-relaxed break-words min-w-0 flex-1 ${
+                  isMine ? 'text-[#1A1604] dark:text-[#FEF9C3]' : 'text-black dark:text-white'
+                }`}
+              >
+                {caption}
+              </p>
+            ) : (
+              <span />
+            )}
+            {showSaveRow && (
+              <button
+                type="button"
+                onClick={(e) => void handleSaveReceivedMedia(e)}
+                disabled={savingMedia}
+                aria-label={item.kind === 'image' ? 'Save photo' : 'Save video'}
+                className="folio-glass-button h-7 px-2.5 rounded-full text-[11px] font-medium text-black dark:text-white flex items-center gap-1 shrink-0 active:scale-95 transition-transform"
+              >
+                {savingMedia ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : justSaved ? (
+                  <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                ) : (
+                  <Download className="w-3 h-3" />
+                )}
+                <span>{justSaved ? 'Saved' : 'Save'}</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
     );
@@ -435,7 +709,10 @@ const ChatMediaView: React.FC<ChatMediaViewProps> = ({
             <button
               key={`${item.mediaId}-${idx}`}
               type="button"
-              onClick={() => openAtIndex(idx)}
+              onClick={(e) => {
+                e.stopPropagation();
+                openAtIndex(idx);
+              }}
               aria-label={`Open ${item.kind} ${idx + 1} of ${items.length}`}
               className={`relative ${tileAspect} w-full overflow-hidden bg-black/10 dark:bg-white/10 focus:outline-none group`}
             >
@@ -482,14 +759,171 @@ const ChatMediaView: React.FC<ChatMediaViewProps> = ({
         })}
       </div>
 
-      {caption && (
-        <p
-          className={`text-sm leading-relaxed break-words max-w-[272px] ${
-            isMine ? 'text-[#1A1604] dark:text-[#FEF9C3]' : 'text-black dark:text-white'
-          }`}
-        >
-          {caption}
-        </p>
+      {(caption || showSaveRow) && (
+        <div className="flex items-end justify-between gap-2 max-w-[272px]">
+          {caption ? (
+            <p
+              className={`text-sm leading-relaxed break-words min-w-0 flex-1 ${
+                isMine ? 'text-[#1A1604] dark:text-[#FEF9C3]' : 'text-black dark:text-white'
+              }`}
+            >
+              {caption}
+            </p>
+          ) : (
+            <span />
+          )}
+          {showSaveRow && (
+            <button
+              type="button"
+              onClick={(e) => void handleSaveReceivedMedia(e)}
+              disabled={savingMedia}
+              aria-label="Save media"
+              className="folio-glass-button h-7 px-2.5 rounded-full text-[11px] font-medium text-black dark:text-white flex items-center gap-1 shrink-0 active:scale-95 transition-transform"
+            >
+              {savingMedia ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : justSaved ? (
+                <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <Download className="w-3 h-3" />
+              )}
+              <span>{justSaved ? 'Saved' : 'Save all'}</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface ReplyThumbnailBadgeProps {
+  reply?: ParsedReplyMeta | null;
+  originalMessage?: ChatMessage;
+  myUid: string;
+}
+
+const ReplyThumbnailBadge: React.FC<ReplyThumbnailBadgeProps> = ({
+  reply,
+  originalMessage,
+  myUid,
+}) => {
+  const [resolvedSrc, setResolvedSrc] = useState<string | null>(null);
+
+  const info = useMemo(() => {
+    if (originalMessage) {
+      if (originalMessage.articleTitle) {
+        return {
+          kind: 'article' as const,
+          mediaId: undefined,
+          remoteUrl: originalMessage.articleThumbnail || undefined,
+          viewLimit: null as MediaViewLimit,
+          isOriginalMine: originalMessage.senderUid === myUid,
+        };
+      }
+      const bundle = parseMediaMessageList(originalMessage.text);
+      if (bundle && bundle.items.length > 0) {
+        return {
+          kind: bundle.items[0].kind,
+          mediaId: bundle.items[0].mediaId,
+          remoteUrl: bundle.items[0].remoteUrl,
+          viewLimit: bundle.viewLimit ?? null,
+          isOriginalMine: originalMessage.senderUid === myUid,
+        };
+      }
+    }
+    if (reply?.mediaKind) {
+      const ref = reply.mediaRef || '';
+      const isUrl = ref.startsWith('http://') || ref.startsWith('https://') || ref.startsWith('data:');
+      return {
+        kind: reply.mediaKind,
+        mediaId: isUrl ? undefined : ref || undefined,
+        remoteUrl: isUrl ? ref : undefined,
+        viewLimit: reply.viewLimit ?? null,
+        isOriginalMine: false,
+      };
+    }
+    return null;
+  }, [originalMessage, reply, myUid]);
+
+  useEffect(() => {
+    if (!info) {
+      setResolvedSrc(null);
+      return;
+    }
+    if (info.viewLimit && !info.isOriginalMine) {
+      setResolvedSrc(null);
+      return;
+    }
+    if (info.remoteUrl) {
+      setResolvedSrc(info.remoteUrl);
+    } else {
+      setResolvedSrc(null);
+    }
+    if (!info.mediaId) return;
+
+    let active = true;
+    const load = async () => {
+      const local = await getChatMediaLocal(info.mediaId!);
+      if (active && local?.dataUrl) {
+        setResolvedSrc(local.dataUrl);
+      }
+    };
+    void load();
+
+    const onSync = (e: Event) => {
+      const detail = (e as CustomEvent<{ mediaId?: string }>).detail;
+      if (!detail?.mediaId || detail.mediaId === info.mediaId) {
+        void load();
+      }
+    };
+    window.addEventListener('folio-media-sync', onSync);
+    return () => {
+      active = false;
+      window.removeEventListener('folio-media-sync', onSync);
+    };
+  }, [info]);
+
+  if (!info) return null;
+
+  if ((info.viewLimit === 1 || info.viewLimit === 2) && !info.isOriginalMine) {
+    return (
+      <div className="w-8 h-8 rounded-[9px] border-[1.5px] border-dashed border-black/40 dark:border-white/50 flex items-center justify-center text-[11px] font-bold tabular-nums shrink-0 text-black dark:text-white">
+        {info.viewLimit}×
+      </div>
+    );
+  }
+
+  if (info.kind === 'article') {
+    return resolvedSrc ? (
+      <img
+        src={resolvedSrc}
+        alt=""
+        className="w-8 h-8 rounded-[9px] object-cover shrink-0 bg-black/10 dark:bg-white/10"
+      />
+    ) : (
+      <div className="w-8 h-8 rounded-[9px] bg-amber-400/20 dark:bg-amber-300/15 flex items-center justify-center shrink-0">
+        <BookOpen className="w-3.5 h-3.5 text-amber-800 dark:text-amber-200" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative w-8 h-8 rounded-[9px] overflow-hidden bg-black/10 dark:bg-white/10 shrink-0 flex items-center justify-center">
+      {!resolvedSrc ? (
+        info.kind === 'image' ? (
+          <ImageIcon className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400" />
+        ) : (
+          <Video className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400" />
+        )
+      ) : info.kind === 'image' ? (
+        <img src={resolvedSrc} alt="" className="w-full h-full object-cover" />
+      ) : (
+        <>
+          <video src={resolvedSrc} muted playsInline preload="metadata" className="w-full h-full object-cover" />
+          <div className="absolute inset-0 bg-black/30 flex items-center justify-center pointer-events-none">
+            <Play className="w-2.5 h-2.5 text-white fill-white ml-0.5" />
+          </div>
+        </>
       )}
     </div>
   );
@@ -505,13 +939,14 @@ function rubberBand(delta: number, maxOffset: number): number {
 interface LiquidHoldOptions {
   baseScaleX: number;
   baseScaleY: number;
-  pressScale?: number;
-  maxOffsetX?: number;
-  maxOffsetY?: number;
+  maxStretchX?: number;
+  maxStretchY?: number;
   holdDelayMs?: number;
-  moveCancelThreshold?: number;
+  dragEngageThreshold?: number;
+  suppressClickDragThreshold?: number;
   preventDefaultOnDown?: boolean;
   capturePointer?: boolean;
+  captureOnHold?: boolean;
 }
 
 interface LiquidHoldState {
@@ -527,13 +962,14 @@ interface LiquidHoldState {
 function useLiquidHoldPhysics({
   baseScaleX,
   baseScaleY,
-  pressScale = 1,
-  maxOffsetX = 11,
-  maxOffsetY = 18,
-  holdDelayMs = 100,
-  moveCancelThreshold = 20,
+  maxStretchX = 0.5,
+  maxStretchY = 0.5,
+  holdDelayMs = 170,
+  dragEngageThreshold = 3,
+  suppressClickDragThreshold = 9,
   preventDefaultOnDown = false,
   capturePointer = false,
+  captureOnHold = false,
 }: LiquidHoldOptions) {
   const [state, setState] = useState<LiquidHoldState>({
     pressing: false,
@@ -548,27 +984,34 @@ function useLiquidHoldPhysics({
   const optsRef = useRef({
     baseScaleX,
     baseScaleY,
-    pressScale,
-    maxOffsetX,
-    maxOffsetY,
+    maxStretchX,
+    maxStretchY,
     holdDelayMs,
-    moveCancelThreshold,
+    dragEngageThreshold,
+    suppressClickDragThreshold,
+    captureOnHold,
   });
   optsRef.current = {
     baseScaleX,
     baseScaleY,
-    pressScale,
-    maxOffsetX,
-    maxOffsetY,
+    maxStretchX,
+    maxStretchY,
     holdDelayMs,
-    moveCancelThreshold,
+    dragEngageThreshold,
+    suppressClickDragThreshold,
+    captureOnHold,
   };
 
   const activePointerIdRef = useRef<number | null>(null);
+  const targetElRef = useRef<HTMLElement | null>(null);
   const capturedElRef = useRef<HTMLElement | null>(null);
+  const elSizeRef = useRef<{ w: number; h: number }>({ w: 40, h: 40 });
   const startRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const downAtRef = useRef(0);
   const timerRef = useRef<number | null>(null);
+  const releaseTimerRef = useRef<number | null>(null);
   const engagedRef = useRef(false);
+  const didDragRef = useRef(false);
   const suppressUntilRef = useRef(0);
   const cleanupListenersRef = useRef<(() => void) | null>(null);
 
@@ -576,6 +1019,13 @@ function useLiquidHoldPhysics({
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
+    }
+  };
+
+  const clearReleaseTimer = () => {
+    if (releaseTimerRef.current !== null) {
+      window.clearTimeout(releaseTimerRef.current);
+      releaseTimerRef.current = null;
     }
   };
 
@@ -591,8 +1041,9 @@ function useLiquidHoldPhysics({
     });
   };
 
-  const endSession = () => {
+  const endSession = (immediate = false) => {
     clearTimer();
+    clearReleaseTimer();
     if (cleanupListenersRef.current) {
       cleanupListenersRef.current();
       cleanupListenersRef.current = null;
@@ -608,18 +1059,43 @@ function useLiquidHoldPhysics({
         // Ignore release errors
       }
     }
+    targetElRef.current = null;
     capturedElRef.current = null;
     activePointerIdRef.current = null;
-    if (engagedRef.current) {
-      suppressUntilRef.current = Date.now() + 380;
+    const wasHeldOrDragged = engagedRef.current || didDragRef.current;
+    if (wasHeldOrDragged) {
+      suppressUntilRef.current = Date.now() + 360;
     }
     engagedRef.current = false;
+    didDragRef.current = false;
+
+    const elapsed = downAtRef.current > 0 ? Date.now() - downAtRef.current : 999;
+    const minPopMs = 135;
+    if (!immediate && !wasHeldOrDragged && downAtRef.current > 0 && elapsed < minPopMs) {
+      const cur = optsRef.current;
+      setState({
+        pressing: true,
+        held: false,
+        dragging: false,
+        tx: 0,
+        ty: 0,
+        sx: cur.baseScaleX,
+        sy: cur.baseScaleY,
+      });
+      releaseTimerRef.current = window.setTimeout(() => {
+        releaseTimerRef.current = null;
+        resetVisuals();
+      }, minPopMs - elapsed);
+      return;
+    }
+
     resetVisuals();
   };
 
   useEffect(() => {
     return () => {
       clearTimer();
+      clearReleaseTimer();
       if (cleanupListenersRef.current) {
         cleanupListenersRef.current();
         cleanupListenersRef.current = null;
@@ -627,16 +1103,52 @@ function useLiquidHoldPhysics({
     };
   }, []);
 
+  const engageHoldLock = (fromLongPress: boolean) => {
+    const ptrId = activePointerIdRef.current;
+    if (ptrId === null) return;
+    const cur = optsRef.current;
+    if (cur.captureOnHold && targetElRef.current && !capturedElRef.current) {
+      try {
+        targetElRef.current.setPointerCapture?.(ptrId);
+        capturedElRef.current = targetElRef.current;
+      } catch {
+        // Ignore unsupported pointer capture
+      }
+    }
+    if (!engagedRef.current) {
+      engagedRef.current = true;
+      try {
+        window.getSelection()?.removeAllRanges();
+      } catch {
+        // Ignore selection errors
+      }
+      if (fromLongPress && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        try {
+          navigator.vibrate(10);
+        } catch {
+          // Ignore unsupported vibrate
+        }
+      }
+    }
+  };
+
   const onPointerDown = (e: React.PointerEvent<HTMLElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (preventDefaultOnDown) {
       e.preventDefault();
     }
 
-    endSession();
+    endSession(true);
+    downAtRef.current = Date.now();
     activePointerIdRef.current = e.pointerId;
+    targetElRef.current = e.currentTarget;
+    elSizeRef.current = {
+      w: e.currentTarget.offsetWidth || 40,
+      h: e.currentTarget.offsetHeight || 40,
+    };
     startRef.current = { x: e.clientX, y: e.clientY };
     engagedRef.current = false;
+    didDragRef.current = false;
 
     if (capturePointer) {
       try {
@@ -648,68 +1160,59 @@ function useLiquidHoldPhysics({
     }
 
     const opts = optsRef.current;
+    // Instant Apple-like lift on touch down (zero delay)
     setState({
       pressing: true,
       held: false,
       dragging: false,
       tx: 0,
       ty: 0,
-      sx: opts.pressScale,
-      sy: opts.pressScale,
+      sx: opts.baseScaleX,
+      sy: opts.baseScaleY,
     });
 
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
       if (activePointerIdRef.current === null) return;
-      engagedRef.current = true;
+      engageHoldLock(true);
       suppressUntilRef.current = Date.now() + 650;
-      try {
-        window.getSelection()?.removeAllRanges();
-      } catch {
-        // Ignore selection errors
-      }
-      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        try {
-          navigator.vibrate(12);
-        } catch {
-          // Ignore unsupported vibrate
-        }
-      }
-      const cur = optsRef.current;
-      setState({
-        pressing: true,
-        held: true,
-        dragging: false,
-        tx: 0,
-        ty: 0,
-        sx: cur.baseScaleX,
-        sy: cur.baseScaleY,
-      });
+      setState((prev) => (prev.pressing ? { ...prev, held: true } : prev));
     }, opts.holdDelayMs);
 
     const onWinMove = (ev: PointerEvent) => {
       if (ev.pointerId !== activePointerIdRef.current) return;
       const dx = ev.clientX - startRef.current.x;
       const dy = ev.clientY - startRef.current.y;
+      const dist = Math.hypot(dx, dy);
       const cur = optsRef.current;
 
-      if (!engagedRef.current) {
-        if (Math.hypot(dx, dy) > cur.moveCancelThreshold) {
-          endSession();
-        }
+      if (dist < cur.dragEngageThreshold && !engagedRef.current) {
         return;
       }
 
-      const tx = rubberBand(dx, cur.maxOffsetX);
-      const ty = rubberBand(dy, cur.maxOffsetY);
-      const normX = Math.min(1, Math.abs(tx) / Math.max(1, cur.maxOffsetX));
-      const normY = Math.min(1, Math.abs(ty) / Math.max(1, cur.maxOffsetY));
-      const sy = cur.baseScaleY * (1 + normY * 0.14 - normX * 0.05);
-      const sx = cur.baseScaleX * (1 + normX * 0.1 - normY * 0.065);
+      if (dist >= cur.suppressClickDragThreshold) {
+        didDragRef.current = true;
+        clearTimer();
+        engageHoldLock(false);
+      }
+
+      const normX = rubberBand(Math.abs(dx), 42) / 42;
+      const normY = rubberBand(Math.abs(dy), 42) / 42;
+      const stretchX = normX * cur.maxStretchX;
+      const stretchY = normY * cur.maxStretchY;
+      const sx = Math.max(0.84, cur.baseScaleX * (1 + stretchX - stretchY * 0.34));
+      const sy = Math.max(0.84, cur.baseScaleY * (1 + stretchY - stretchX * 0.34));
+
+      // Keep the opposite edge anchored while adding subtle soft-rubber flex toward the finger
+      const { w, h } = elSizeRef.current;
+      const leanX = rubberBand(dx, 3.5);
+      const leanY = rubberBand(dy, 3.5);
+      const tx = (dx >= 0 ? 1 : -1) * w * Math.max(0, sx - cur.baseScaleX) * 0.5 + leanX;
+      const ty = (dy >= 0 ? 1 : -1) * h * Math.max(0, sy - cur.baseScaleY) * 0.5 + leanY;
 
       setState({
         pressing: true,
-        held: true,
+        held: engagedRef.current || didDragRef.current,
         dragging: true,
         tx,
         ty,
@@ -734,28 +1237,30 @@ function useLiquidHoldPhysics({
   };
 
   const onContextMenu = (e: React.MouseEvent<HTMLElement>) => {
-    if (engagedRef.current || state.held || Date.now() < suppressUntilRef.current) {
+    if (engagedRef.current || didDragRef.current || state.held || Date.now() < suppressUntilRef.current) {
       e.preventDefault();
     }
   };
 
   const shouldSuppressClick = () =>
-    engagedRef.current || state.held || Date.now() < suppressUntilRef.current;
+    engagedRef.current || didDragRef.current || state.held || Date.now() < suppressUntilRef.current;
 
   const transform = `translate3d(${state.tx.toFixed(2)}px, ${state.ty.toFixed(2)}px, 0) scale(${state.sx.toFixed(4)}, ${state.sy.toFixed(4)})`;
 
   const transition =
-    state.held && state.dragging
+    state.dragging
       ? 'none'
-      : state.held
-        ? 'transform 260ms cubic-bezier(0.22, 1.42, 0.36, 1), box-shadow 200ms ease'
-        : 'transform 420ms cubic-bezier(0.22, 1.28, 0.36, 1), box-shadow 260ms ease';
+      : state.pressing
+        ? 'transform 140ms cubic-bezier(0.22, 1.38, 0.36, 1), box-shadow 140ms ease'
+        : 'transform 380ms cubic-bezier(0.18, 1.32, 0.32, 1), box-shadow 260ms ease';
+
+  const lifting = state.pressing || state.held;
 
   const style: React.CSSProperties = {
     transform,
     transition,
-    willChange: state.pressing || state.held ? 'transform' : undefined,
-    boxShadow: state.held
+    willChange: lifting ? 'transform' : undefined,
+    boxShadow: lifting
       ? '0 20px 42px -6px rgba(0, 0, 0, 0.28), inset 0 2px 1.5px rgba(255, 255, 255, 0.9)'
       : undefined,
   };
@@ -763,6 +1268,7 @@ function useLiquidHoldPhysics({
   return {
     held: state.held,
     pressing: state.pressing,
+    lifting,
     handlers: {
       onPointerDown,
       onContextMenu,
@@ -781,10 +1287,16 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
   soundEnabled,
   keyboardOpen = false,
   onThreadActiveChange,
+  onOpenUserProfile,
+  onOpenStoryAuthor,
+  onOpenStoryComposer,
   onOpenArticle,
+  onStartCall,
   onClearPreattach,
   onClearInitialPeer,
 }) => {
+  const onlineUids = useOnlineUsers();
+  const activeStoryUids = useActiveStoryAuthorUids(profile.uid);
   const [selectedPeer, setSelectedPeer] = useState<HandleProfile | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [optimisticMessages, setOptimisticMessages] = useState<ChatMessage[]>([]);
@@ -798,10 +1310,19 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
   const [composerHeight, setComposerHeight] = useState(40);
   const [attachedArticle, setAttachedArticle] = useState<SharedArticlePayload | null>(null);
   const [pendingMedia, setPendingMedia] = useState<PendingMediaItem[]>([]);
+  const [mediaViewLimit, setMediaViewLimit] = useState<MediaViewLimit>(null);
+  const [mediaLimitConfirmed, setMediaLimitConfirmed] = useState(false);
+  const [mediaLimitPromptMode, setMediaLimitPromptMode] = useState<'attach' | 'send' | null>(null);
+  const [mediaViewsMap, setMediaViewsMap] = useState<MediaViewsMap>({});
+  const [savingLightbox, setSavingLightbox] = useState(false);
+  const [privacyShieldActive, setPrivacyShieldActive] = useState(false);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [lightboxGallery, setLightboxGallery] = useState<{
     items: LightboxMediaEntry[];
     index: number;
+    allowSave?: boolean;
+    viewLimitLabel?: string;
   } | null>(null);
   const [sending, setSending] = useState(false);
   const [sendPulse, setSendPulse] = useState(false);
@@ -832,6 +1353,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const prevComposerHeightRef = useRef(40);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const msgRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const endRef = useRef<HTMLDivElement>(null);
   const holdTimerRef = useRef<number | null>(null);
   const holdStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -854,33 +1376,44 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
   const popKeysRef = useRef<Set<string>>(new Set());
   const stableKeyByDbIdRef = useRef<Map<string, string>>(new Map());
 
+  const backHold = useLiquidHoldPhysics({
+    baseScaleX: 1.24,
+    baseScaleY: 1.24,
+    maxStretchX: 0.52,
+    maxStretchY: 0.52,
+    holdDelayMs: 180,
+    dragEngageThreshold: 3,
+    suppressClickDragThreshold: 9,
+    capturePointer: true,
+  });
   const attachHold = useLiquidHoldPhysics({
-    baseScaleX: 1.5,
-    baseScaleY: 1.5,
-    pressScale: 0.92,
-    maxOffsetX: 11,
-    maxOffsetY: 18,
-    holdDelayMs: 100,
-    moveCancelThreshold: 20,
+    baseScaleX: 1.24,
+    baseScaleY: 1.24,
+    maxStretchX: 0.52,
+    maxStretchY: 0.52,
+    holdDelayMs: 180,
+    dragEngageThreshold: 3,
+    suppressClickDragThreshold: 9,
     capturePointer: true,
   });
   const msgBarHold = useLiquidHoldPhysics({
-    baseScaleX: 1.055,
-    baseScaleY: composerHeight <= 56 ? 1.28 : composerHeight <= 96 ? 1.16 : 1.1,
-    pressScale: 0.985,
-    maxOffsetX: 7,
-    maxOffsetY: 15,
-    holdDelayMs: 110,
-    moveCancelThreshold: 20,
+    baseScaleX: 1.035,
+    baseScaleY: composerHeight <= 56 ? 1.18 : composerHeight <= 96 ? 1.12 : 1.07,
+    maxStretchX: 0.16,
+    maxStretchY: 0.45,
+    holdDelayMs: 160,
+    dragEngageThreshold: 5,
+    suppressClickDragThreshold: 7,
+    captureOnHold: true,
   });
   const sendHold = useLiquidHoldPhysics({
-    baseScaleX: 1.5,
-    baseScaleY: 1.5,
-    pressScale: 0.92,
-    maxOffsetX: 11,
-    maxOffsetY: 18,
-    holdDelayMs: 100,
-    moveCancelThreshold: 20,
+    baseScaleX: 1.24,
+    baseScaleY: 1.24,
+    maxStretchX: 0.52,
+    maxStretchY: 0.52,
+    holdDelayMs: 180,
+    dragEngageThreshold: 3,
+    suppressClickDragThreshold: 9,
     preventDefaultOnDown: true,
     capturePointer: true,
   });
@@ -973,6 +1506,10 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
     setOptimisticMessages([]);
     setAttachMenuOpen(false);
     setPendingMedia([]);
+    setMediaViewLimit(null);
+    setMediaLimitConfirmed(false);
+    setMediaLimitPromptMode(null);
+    setMediaViewsMap({});
     setActiveReactionTarget(null);
     setReplyingTo(null);
     setForwardTargetMessages([]);
@@ -1090,11 +1627,12 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
     return () => unsub();
   }, [activeChatId, activeThreadExists]);
 
-  // Subscribe to per-message reactions, deletions, and media broadcasts for this chat thread
+  // Subscribe to per-message reactions, deletions, view counts, and media broadcasts for this chat thread
   useEffect(() => {
     if (!activeChatId) {
       setReactionsMap({});
       setDeletedMessageIds(new Set());
+      setMediaViewsMap({});
       return;
     }
     const unsubReactions = subscribeChatReactions(activeChatId, setReactionsMap);
@@ -1103,10 +1641,12 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
       profile.uid,
       setDeletedMessageIds
     );
+    const unsubViews = subscribeMediaViewCounts(activeChatId, profile.uid, setMediaViewsMap);
     const unsubMedia = subscribeChatMedia(activeChatId);
     return () => {
       unsubReactions();
       unsubDeleted();
+      unsubViews();
       unsubMedia();
     };
   }, [activeChatId, profile.uid]);
@@ -1117,7 +1657,8 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
       !activeReactionTarget &&
       forwardTargetMessages.length === 0 &&
       !lightboxGallery &&
-      !selectionMode
+      !selectionMode &&
+      !mediaLimitPromptMode
     ) {
       return;
     }
@@ -1125,6 +1666,8 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
       if (e.key === 'Escape') {
         if (lightboxGallery) {
           setLightboxGallery(null);
+        } else if (mediaLimitPromptMode) {
+          setMediaLimitPromptMode(null);
         } else if (activeReactionTarget) {
           setActiveReactionTarget(null);
         } else if (forwardTargetMessages.length > 0) {
@@ -1152,7 +1695,59 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeReactionTarget, forwardTargetMessages.length, lightboxGallery, selectionMode]);
+  }, [activeReactionTarget, forwardTargetMessages.length, lightboxGallery, selectionMode, mediaLimitPromptMode]);
+
+  // Deter screenshots, app-switcher snapshots, and print capture on 1× / 2× protected media
+  useEffect(() => {
+    const isProtectedOpen = Boolean(lightboxGallery && lightboxGallery.allowSave === false);
+    if (!isProtectedOpen) {
+      setPrivacyShieldActive(false);
+      return;
+    }
+    setPrivacyShieldActive(false);
+
+    const activateShield = (toastMsg?: string) => {
+      setPrivacyShieldActive(true);
+      if (toastMsg) showToast(toastMsg);
+    };
+
+    const onBlur = () => activateShield();
+    const onVisibility = () => {
+      if (document.hidden) activateShield();
+    };
+    const onBeforePrint = () => activateShield('Screenshots & printing are disabled');
+    const onScreenshotKeys = (e: KeyboardEvent) => {
+      const key = (e.key || '').toLowerCase();
+      const isPrintScreen = e.key === 'PrintScreen' || e.code === 'PrintScreen';
+      const isOsScreenshotCombo =
+        (e.metaKey || e.ctrlKey) &&
+        e.shiftKey &&
+        (key === '3' || key === '4' || key === '5' || key === 's');
+      const isPrintOrSave = (e.metaKey || e.ctrlKey) && (key === 'p' || key === 's');
+      if (isPrintScreen || isOsScreenshotCombo || isPrintOrSave) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isPrintScreen && navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText('').catch(() => {});
+        }
+        activateShield('Screenshots are disabled for limited media');
+      }
+    };
+
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('beforeprint', onBeforePrint);
+    window.addEventListener('keydown', onScreenshotKeys, true);
+    window.addEventListener('keyup', onScreenshotKeys, true);
+
+    return () => {
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('beforeprint', onBeforePrint);
+      window.removeEventListener('keydown', onScreenshotKeys, true);
+      window.removeEventListener('keyup', onScreenshotKeys, true);
+    };
+  }, [lightboxGallery]);
 
   const showToast = (msg: string) => {
     if (toastTimerRef.current !== null) {
@@ -1393,7 +1988,8 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
 
   const handleCopyMessage = async (msg: ChatMessage) => {
     const media = parseMediaMessageText(msg.text);
-    const cleanText = media ? media.caption : msg.text;
+    const { body } = stripReplyPrefix(msg.text);
+    const cleanText = media ? media.caption : body;
     const content = [msg.articleTitle, cleanText].filter(Boolean).join('\n');
     setActiveReactionTarget(null);
     if (!content) return;
@@ -1415,31 +2011,76 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
     window.setTimeout(() => composerRef.current?.focus({ preventScroll: true }), 40);
   };
 
-  const handleOpenReplyPreview = async () => {
-    if (!replyingTo) return;
-    const msg = replyingTo.message;
-    if (msg.articleTitle) {
-      onOpenArticle(msg.articleTitle, msg.articleLang || 'en');
+  const handleOpenReplyTarget = async (
+    targetMsg?: ChatMessage,
+    replyMeta?: ParsedReplyMeta | null
+  ) => {
+    if (targetMsg?.articleTitle) {
+      onOpenArticle(targetMsg.articleTitle, targetMsg.articleLang || 'en');
       return;
     }
-    const bundle = parseMediaMessageList(msg.text);
-    if (bundle && bundle.items.length > 0) {
-      const entries: LightboxMediaEntry[] = [];
-      for (const item of bundle.items) {
-        const local = await getChatMediaLocal(item.mediaId);
-        const src = local?.dataUrl || item.remoteUrl;
-        if (src) {
-          entries.push({
-            kind: item.kind,
-            src,
-            title: bundle.caption || (item.kind === 'image' ? 'Photo' : 'Video'),
+
+    if (targetMsg) {
+      const bundle = parseMediaMessageList(targetMsg.text);
+      if (bundle && bundle.items.length > 0) {
+        if (bundle.viewLimit && targetMsg.senderUid !== profile.uid) {
+          await openLimitedForMessage(targetMsg, bundle.items, bundle.caption);
+          return;
+        }
+        const entries: LightboxMediaEntry[] = [];
+        for (const item of bundle.items) {
+          const local = await getChatMediaLocal(item.mediaId);
+          const src = local?.dataUrl || item.remoteUrl;
+          if (src) {
+            entries.push({
+              kind: item.kind,
+              src,
+              title: bundle.caption || (item.kind === 'image' ? 'Photo' : 'Video'),
+            });
+          }
+        }
+        if (entries.length > 0) {
+          setLightboxGallery({
+            items: entries,
+            index: 0,
+            allowSave: !bundle.viewLimit,
           });
+          return;
         }
       }
-      if (entries.length > 0) {
-        setLightboxGallery({ items: entries, index: 0 });
+    } else if (replyMeta?.mediaKind && replyMeta.mediaRef && !replyMeta.viewLimit) {
+      if (replyMeta.mediaKind === 'image' || replyMeta.mediaKind === 'video') {
+        const ref = replyMeta.mediaRef;
+        const isUrl = ref.startsWith('http://') || ref.startsWith('https://') || ref.startsWith('data:');
+        const local = isUrl ? null : await getChatMediaLocal(ref);
+        const src = local?.dataUrl || (isUrl ? ref : '');
+        if (src) {
+          setLightboxGallery({
+            items: [{ kind: replyMeta.mediaKind, src, title: replyMeta.snippet || 'Media' }],
+            index: 0,
+            allowSave: true,
+          });
+          return;
+        }
       }
     }
+
+    const scrollId = targetMsg?.id || replyMeta?.replyToId;
+    if (scrollId) {
+      const targetEl = msgRowRefs.current.get(scrollId);
+      if (targetEl) {
+        targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setHighlightedMsgId(scrollId);
+        window.setTimeout(() => {
+          setHighlightedMsgId((cur) => (cur === scrollId ? null : cur));
+        }, 1400);
+      }
+    }
+  };
+
+  const handleOpenReplyPreview = async () => {
+    if (!replyingTo) return;
+    await handleOpenReplyTarget(replyingTo.message, null);
   };
 
   const exitSelectionMode = () => {
@@ -1591,6 +2232,57 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
     );
   }, [messages, optimisticMessages, deletedMessageIds]);
 
+  const messageByIdMap = useMemo(() => {
+    const map = new Map<string, ChatMessage>();
+    displayedMessages.forEach((m) => map.set(m.id, m));
+    return map;
+  }, [displayedMessages]);
+
+  const openLimitedForMessage = async (
+    targetMsg: ChatMessage,
+    limitedItems: ParsedChatMediaItem[],
+    limitedCaption?: string
+  ) => {
+    if (!activeChatId) return;
+    const bundle = parseMediaMessageList(targetMsg.text || '');
+    const limit = bundle?.viewLimit;
+    if (!limit) return;
+    const alreadyUsed = mediaViewsMap[targetMsg.id] || 0;
+    if (alreadyUsed >= limit) {
+      showToast('No views remaining');
+      return;
+    }
+    const entries: LightboxMediaEntry[] = [];
+    for (const item of limitedItems) {
+      const local = await getChatMediaLocal(item.mediaId);
+      const src = local?.dataUrl || item.remoteUrl;
+      if (src) {
+        entries.push({
+          kind: item.kind,
+          src,
+          title: limitedCaption || (item.kind === 'image' ? 'Shared photo' : 'Shared video'),
+        });
+      }
+    }
+    if (entries.length === 0) {
+      showToast('Loading media, try again in a moment');
+      return;
+    }
+    const usedAfter = incrementMediaViewCount(activeChatId, profile.uid, targetMsg.id);
+    const leftAfter = Math.max(0, limit - usedAfter);
+    setLightboxGallery({
+      items: entries,
+      index: 0,
+      allowSave: false,
+      viewLimitLabel:
+        limit === 1
+          ? 'View once'
+          : leftAfter === 0
+            ? 'Final view'
+            : `${leftAfter} view left after this`,
+    });
+  };
+
   const selectedMessagesList = useMemo(() => {
     if (!selectionMode || selectedMessageIds.size === 0) return [];
     return displayedMessages.filter((m) => selectedMessageIds.has(m.id));
@@ -1694,14 +2386,23 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
     });
 
     if (prepared.length > 0) {
+      if (pendingMedia.length === 0) {
+        setMediaViewLimit(null);
+        setMediaLimitConfirmed(false);
+      }
       setPendingMedia((prev) => [...prev, ...prepared]);
+      setMediaLimitPromptMode('attach');
     }
     if (firstError) {
       setSendError(firstError);
     }
   };
 
-  const handleSend = async (e?: React.FormEvent, instantArticle?: SharedArticlePayload) => {
+  const handleSend = async (
+    e?: React.FormEvent,
+    instantArticle?: SharedArticlePayload,
+    chosenViewLimit?: MediaViewLimit
+  ) => {
     if (e) e.preventDefault();
     if (!selectedPeer || !activeChatId || sendingRef.current || sendHold.shouldSuppressClick()) {
       return;
@@ -1712,6 +2413,23 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
     const rawDraft = instantArticle ? '' : draft.trim();
     if (!articleToSend && mediaListToSend.length === 0 && !rawDraft) return;
 
+    if (
+      !instantArticle &&
+      mediaListToSend.length > 0 &&
+      chosenViewLimit === undefined &&
+      !mediaLimitConfirmed
+    ) {
+      setMediaLimitPromptMode('send');
+      return;
+    }
+
+    const viewLimitToSend: MediaViewLimit =
+      instantArticle || mediaListToSend.length === 0
+        ? null
+        : chosenViewLimit !== undefined
+          ? chosenViewLimit
+          : mediaViewLimit;
+
     sendingRef.current = true;
     setSending(true);
     setSendError(null);
@@ -1720,7 +2438,10 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
     const prevAttached = attachedArticle;
     const prevMedia = pendingMedia;
     const prevReply = replyingTo;
+    const prevMediaLimit = mediaViewLimit;
+    const prevLimitConfirmed = mediaLimitConfirmed;
 
+    const replyBundle = replyingTo ? parseMediaMessageList(replyingTo.message.text) : null;
     const replySnippet = replyingTo
       ? formatMessagePreviewText(
           replyingTo.message.text,
@@ -1729,10 +2450,25 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
           .replace(/\s+/g, ' ')
           .slice(0, 72)
       : '';
-    const captionedDraft =
-      replyingTo && rawDraft
-        ? `↩ ${replySnippet}\n\n${rawDraft}`.slice(0, 1850)
-        : rawDraft;
+    const replyTargetName = replyingTo
+      ? replyingTo.message.senderUid === profile.uid
+        ? profile.displayName
+        : selectedPeer.displayName || `@${replyingTo.message.senderHandle}`
+      : '';
+    const replyPrefix = replyingTo
+      ? encodeReplyPrefix({
+          replyToId: replyingTo.message.id,
+          senderName: replyTargetName,
+          snippet: replySnippet,
+          mediaKind: replyingTo.message.articleTitle
+            ? 'article'
+            : replyBundle?.items[0]?.kind,
+          mediaRef: replyingTo.message.articleTitle
+            ? replyingTo.message.articleThumbnail || ''
+            : replyBundle?.items[0]?.mediaId || replyBundle?.items[0]?.remoteUrl || '',
+          viewLimit: replyBundle?.viewLimit ?? undefined,
+        })
+      : '';
 
     const baseNow = Date.now();
     const initialMsgText =
@@ -1742,9 +2478,13 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
               kind: item.kind,
               mediaId: item.id,
             })),
-            caption: captionedDraft,
+            caption: rawDraft,
+            viewLimit: viewLimitToSend,
+            replyPrefix: replyPrefix || undefined,
           })
-        : captionedDraft;
+        : replyPrefix
+          ? (rawDraft ? `${replyPrefix}\n${rawDraft}` : replyPrefix).slice(0, 2000)
+          : rawDraft;
 
     const tempId = `opt-${baseNow}-${Math.random().toString(36).slice(2, 7)}`;
     const optimisticItem: ChatMessage = {
@@ -1766,6 +2506,9 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
       setAttachedArticle(null);
       setPendingMedia([]);
       setReplyingTo(null);
+      setMediaViewLimit(null);
+      setMediaLimitConfirmed(false);
+      setMediaLimitPromptMode(null);
     }
 
     if (mediaListToSend.length > 0) {
@@ -1786,12 +2529,13 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
     popKeysRef.current.add(tempId);
     setOptimisticMessages((prev) => [...prev, optimisticItem]);
     playMessageSendSound(soundEnabled);
+    const shouldCssPulse = !sendHold.lifting;
     setSendPulse(false);
     window.requestAnimationFrame(() => {
-      setSendPulse(true);
+      if (shouldCssPulse) setSendPulse(true);
       scrollToMaxBottom(true);
       window.setTimeout(() => scrollToMaxBottom(false), 140);
-      window.setTimeout(() => setSendPulse(false), 300);
+      if (shouldCssPulse) window.setTimeout(() => setSendPulse(false), 300);
     });
 
     try {
@@ -1806,7 +2550,9 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
             mediaId: info.mediaId,
             remoteUrl: info.remoteUrl,
           })),
-          caption: captionedDraft,
+          caption: rawDraft,
+          viewLimit: viewLimitToSend,
+          replyPrefix: replyPrefix || undefined,
         });
         if (finalMsgText !== initialMsgText) {
           setOptimisticMessages((prev) =>
@@ -1828,6 +2574,8 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
         setAttachedArticle((cur) => cur || prevAttached);
         setPendingMedia((cur) => (cur.length > 0 ? cur : prevMedia));
         setReplyingTo((cur) => cur || prevReply);
+        setMediaViewLimit(prevMediaLimit);
+        setMediaLimitConfirmed(prevLimitConfirmed);
       }
       let friendly = 'Message could not be sent. Please try again.';
       if (err instanceof Error) {
@@ -1938,6 +2686,16 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
           </div>
 
           <div className="flex-1 overflow-y-auto px-2.5 pb-4 space-y-3">
+            {/* Status / Stories Strip */}
+            {!searchQuery.trim() && (
+              <StoriesStrip
+                profile={profile}
+                onlineUids={onlineUids}
+                onOpenStory={onOpenStoryAuthor}
+                onOpenComposer={onOpenStoryComposer}
+              />
+            )}
+
             {/* Quick Personal Notes Space */}
             {!searchQuery.trim() && (
               <button
@@ -1974,30 +2732,69 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                   .map((thread) => {
                     const isMeA = thread.uidA === profile.uid;
                     const peerUid = isMeA ? thread.uidB : thread.uidA;
+                    const peerHandle = isMeA ? thread.handleB : thread.handleA;
                     const peerName = isMeA ? thread.displayNameB : thread.displayNameA;
                     const peerColor = isMeA ? thread.avatarColorB : thread.avatarColorA;
+                    const peerProfile: HandleProfile = {
+                      uid: peerUid,
+                      handle: peerHandle,
+                      displayName: peerName,
+                      avatarColor: peerColor,
+                      bio: '',
+                    };
                     const hasUnread =
                       thread.unreadByUid === profile.uid && thread.unreadCount > 0;
                     const isActive = selectedPeer?.uid === peerUid;
+                    const isPeerOnline = onlineUids.has(peerUid);
+                    const hasStory = activeStoryUids.has(peerUid);
 
                     return (
-                      <button
+                      <div
                         key={thread.chatId}
-                        type="button"
-                        onClick={() => openExistingThread(thread)}
-                        className={`w-full text-left px-3 py-2.5 rounded-2xl transition-colors flex items-center gap-3 active:scale-[0.99] ${
+                        className={`w-full px-3 py-2.5 rounded-2xl transition-colors flex items-center gap-3 ${
                           isActive
                             ? 'bg-black/8 dark:bg-white/12'
                             : 'hover:bg-black/5 dark:hover:bg-white/10'
                         }`}
                       >
-                        <div
-                          className="w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-semibold shrink-0"
-                          style={{ backgroundColor: peerColor }}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (hasStory && onOpenStoryAuthor) {
+                              onOpenStoryAuthor(peerUid);
+                            } else {
+                              onOpenUserProfile?.(peerProfile);
+                            }
+                          }}
+                          aria-label={
+                            hasStory
+                              ? `View ${peerName}'s status`
+                              : `View ${peerName}'s profile`
+                          }
+                          className="relative shrink-0 active:scale-95 transition-transform"
                         >
-                          {peerName.slice(0, 1).toUpperCase()}
-                        </div>
-                        <div className="min-w-0 flex-1">
+                          <div
+                            className={`w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-semibold ${
+                              hasStory
+                                ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                                : ''
+                            }`}
+                            style={{ backgroundColor: peerColor }}
+                          >
+                            {peerName.slice(0, 1).toUpperCase()}
+                          </div>
+                          {isPeerOnline && (
+                            <span
+                              aria-label="Online"
+                              className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-yellow-400 ring-2 ring-white dark:ring-[#0B0B0B]"
+                            />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openExistingThread(thread)}
+                          className="min-w-0 flex-1 text-left active:scale-[0.99]"
+                        >
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-xs font-semibold text-black dark:text-white truncate">
                               {peerName}
@@ -2013,15 +2810,15 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                                 : 'text-neutral-500 dark:text-neutral-400'
                             }`}
                           >
-                            {thread.lastMessageText}
+                            {stripLeadingMediaEmoji(thread.lastMessageText)}
                           </p>
-                        </div>
+                        </button>
                         {hasUnread && (
                           <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-black text-white dark:bg-white dark:text-black text-[10px] font-semibold flex items-center justify-center shrink-0">
                             {thread.unreadCount}
                           </span>
                         )}
-                      </button>
+                      </div>
                     );
                   })}
               </div>
@@ -2043,29 +2840,61 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                     : 'Share your @handle with friends so they can join Folio, follow you, and chat!'}
                 </p>
               ) : (
-                directoryResults.map((user) => (
-                  <button
-                    key={user.uid}
-                    type="button"
-                    onClick={() => openThreadWith(user)}
-                    className="w-full text-left px-3 py-2 rounded-2xl hover:bg-black/5 dark:hover:bg-white/10 transition-colors flex items-center gap-3 active:scale-[0.99]"
-                  >
+                directoryResults.map((user) => {
+                  const hasStory = activeStoryUids.has(user.uid);
+                  return (
                     <div
-                      className="w-9 h-9 rounded-full flex items-center justify-center text-white text-xs font-semibold shrink-0"
-                      style={{ backgroundColor: user.avatarColor }}
+                      key={user.uid}
+                      className="w-full px-3 py-2 rounded-2xl hover:bg-black/5 dark:hover:bg-white/10 transition-colors flex items-center gap-3"
                     >
-                      {user.displayName.slice(0, 1).toUpperCase()}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (hasStory && onOpenStoryAuthor) {
+                            onOpenStoryAuthor(user.uid);
+                          } else {
+                            onOpenUserProfile?.(user);
+                          }
+                        }}
+                        aria-label={
+                          hasStory
+                            ? `View ${user.displayName}'s status`
+                            : `View ${user.displayName}'s profile`
+                        }
+                        className="relative shrink-0 active:scale-95 transition-transform"
+                      >
+                        <div
+                          className={`w-9 h-9 rounded-full flex items-center justify-center text-white text-xs font-semibold ${
+                            hasStory
+                              ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                              : ''
+                          }`}
+                          style={{ backgroundColor: user.avatarColor }}
+                        >
+                          {user.displayName.slice(0, 1).toUpperCase()}
+                        </div>
+                        {onlineUids.has(user.uid) && (
+                          <span
+                            aria-label="Online"
+                            className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-yellow-400 ring-2 ring-white dark:ring-[#0B0B0B]"
+                          />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openThreadWith(user)}
+                        className="min-w-0 flex-1 text-left flex items-center justify-between gap-2 active:scale-[0.99]"
+                      >
+                        <p className="text-xs font-medium text-black dark:text-white truncate">
+                          {user.displayName}
+                        </p>
+                        <span className="folio-glass-pill px-2.5 py-1 rounded-full text-[11px] font-medium text-neutral-700 dark:text-neutral-200 shrink-0">
+                          Chat
+                        </span>
+                      </button>
                     </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-medium text-black dark:text-white truncate">
-                        {user.displayName}
-                      </p>
-                    </div>
-                    <span className="folio-glass-pill px-2.5 py-1 rounded-full text-[11px] font-medium text-neutral-700 dark:text-neutral-200 shrink-0">
-                      Chat
-                    </span>
-                  </button>
-                ))
+                  );
+                })
               )}
             </div>
           </div>
@@ -2127,30 +2956,104 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                     </button>
                   </>
                 ) : (
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedPeer(null);
-                        setSendError(null);
-                      }}
-                      aria-label="Back to chats"
-                      className="folio-glass-pill w-8 h-8 rounded-full flex items-center justify-center text-neutral-700 dark:text-neutral-200 shrink-0 active:scale-95 transition-transform"
-                    >
-                      <ArrowLeft className="w-4 h-4" />
-                    </button>
-                    <div
-                      className="w-9 h-9 rounded-full flex items-center justify-center text-white text-xs font-semibold shrink-0"
-                      style={{ backgroundColor: selectedPeer.avatarColor }}
-                    >
-                      {selectedPeer.displayName.slice(0, 1).toUpperCase()}
+                  <>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <button
+                        type="button"
+                        {...backHold.handlers}
+                        onClick={() => {
+                          if (backHold.shouldSuppressClick()) return;
+                          window.setTimeout(() => {
+                            setSelectedPeer(null);
+                            setSendError(null);
+                          }, 150);
+                        }}
+                        style={backHold.style}
+                        aria-label="Back to chats"
+                        className={`folio-glass-button touch-none select-none w-9 h-9 rounded-full flex items-center justify-center text-neutral-700 dark:text-neutral-200 shrink-0 ${
+                          backHold.lifting ? 'relative z-20' : ''
+                        }`}
+                      >
+                        <ArrowLeft className="w-4 h-4 pointer-events-none" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (selectedPeer.uid === profile.uid) {
+                            if (activeStoryUids.has(profile.uid)) {
+                              onOpenStoryAuthor?.(profile.uid);
+                            } else {
+                              onOpenStoryComposer?.();
+                            }
+                          } else if (activeStoryUids.has(selectedPeer.uid) && onOpenStoryAuthor) {
+                            onOpenStoryAuthor(selectedPeer.uid);
+                          } else {
+                            onOpenUserProfile?.(selectedPeer);
+                          }
+                        }}
+                        aria-label={
+                          activeStoryUids.has(selectedPeer.uid)
+                            ? `View ${selectedPeer.displayName}'s status`
+                            : `View ${selectedPeer.displayName}'s profile`
+                        }
+                        className="relative shrink-0 active:scale-95 transition-transform"
+                      >
+                        <div
+                          className={`w-9 h-9 rounded-full flex items-center justify-center text-white text-xs font-semibold ${
+                            activeStoryUids.has(selectedPeer.uid)
+                              ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                              : ''
+                          }`}
+                          style={{ backgroundColor: selectedPeer.avatarColor }}
+                        >
+                          {selectedPeer.displayName.slice(0, 1).toUpperCase()}
+                        </div>
+                        {selectedPeer.uid !== profile.uid && onlineUids.has(selectedPeer.uid) && (
+                          <span
+                            aria-label="Online"
+                            className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-yellow-400 ring-2 ring-white dark:ring-[#0B0B0B]"
+                          />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={selectedPeer.uid === profile.uid}
+                        onClick={() => {
+                          if (selectedPeer.uid !== profile.uid) {
+                            onOpenUserProfile?.(selectedPeer);
+                          }
+                        }}
+                        className={`min-w-0 text-left ${
+                          selectedPeer.uid !== profile.uid ? 'hover:opacity-75 cursor-pointer' : 'cursor-default'
+                        }`}
+                      >
+                        <p className="text-sm font-semibold text-black dark:text-white truncate">
+                          {selectedPeer.displayName}
+                        </p>
+                      </button>
                     </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-black dark:text-white truncate">
-                        {selectedPeer.displayName}
-                      </p>
-                    </div>
-                  </div>
+
+                    {selectedPeer.uid !== profile.uid && onStartCall && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onStartCall(selectedPeer, 'audio')}
+                          aria-label={`Audio call ${selectedPeer.displayName}`}
+                          className="folio-glass-button w-9 h-9 rounded-full flex items-center justify-center text-neutral-700 dark:text-neutral-200 hover:text-black dark:hover:text-white active:scale-95 transition-transform"
+                        >
+                          <Phone className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onStartCall(selectedPeer, 'video')}
+                          aria-label={`Video call ${selectedPeer.displayName}`}
+                          className="folio-glass-button w-9 h-9 rounded-full flex items-center justify-center text-neutral-700 dark:text-neutral-200 hover:text-black dark:hover:text-white active:scale-95 transition-transform"
+                        >
+                          <Video className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
 
@@ -2226,6 +3129,17 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                       const isSwiping = !selectionMode && swipeState?.msgId === msg.id;
                       const swipeOffset = isSwiping ? swipeState.offsetX : 0;
                       const isSelected = selectionMode && selectedMessageIds.has(msg.id);
+                      const { reply: replyMeta, body: messageBodyText } = stripReplyPrefix(
+                        msg.text || ''
+                      );
+                      const replyTargetLabel = replyMeta
+                        ? replyMeta.senderName === profile.displayName
+                          ? isMine
+                            ? 'yourself'
+                            : 'you'
+                          : replyMeta.senderName || ''
+                        : '';
+                      const isHighlighted = highlightedMsgId === msg.id;
 
                       return (
                         <React.Fragment key={renderKey}>
@@ -2237,12 +3151,25 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                             </div>
                           )}
                           <div
+                            ref={(el) => {
+                              if (el) {
+                                msgRowRefs.current.set(msg.id, el);
+                              } else {
+                                msgRowRefs.current.delete(msg.id);
+                              }
+                            }}
                             onClick={
                               selectionMode ? () => toggleSelectMessage(msg.id) : undefined
                             }
-                            className={`relative flex items-center gap-2.5 ${popClass} ${
+                            className={`relative flex items-center gap-2.5 transition-all duration-300 ${popClass} ${
                               selectionMode ? 'cursor-pointer rounded-2xl py-0.5' : ''
-                            } ${isSelected ? 'bg-amber-400/[0.08] dark:bg-amber-300/[0.09]' : ''}`}
+                            } ${
+                              isSelected
+                                ? 'bg-amber-400/[0.08] dark:bg-amber-300/[0.09]'
+                                : isHighlighted
+                                  ? 'rounded-2xl bg-amber-400/15 dark:bg-amber-300/15 ring-1 ring-amber-400/40'
+                                  : ''
+                            }`}
                           >
                             {selectionMode && (
                               <span
@@ -2291,14 +3218,47 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                                     ? 'none'
                                     : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)',
                                 }}
-                                className={`w-full flex flex-col ${isMine ? 'items-end' : 'items-start'} folio-no-select touch-pan-y ${
-                                  selectionMode ? 'pointer-events-none' : ''
-                                }`}
+                                className={`w-full flex flex-col ${isMine ? 'items-end' : 'items-start'} folio-no-select touch-pan-y`}
                               >
+                                {replyMeta && (() => {
+                                  const repliedOriginal = replyMeta.replyToId
+                                    ? messageByIdMap.get(replyMeta.replyToId)
+                                    : undefined;
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleOpenReplyTarget(repliedOriginal, replyMeta);
+                                      }}
+                                      className={`folio-glass-pill rounded-2xl px-2.5 py-1.5 mb-1 max-w-[76%] flex items-center gap-2 text-left transition-transform active:scale-[0.98] cursor-pointer ${
+                                        isMine ? 'mr-2.5' : 'ml-2.5'
+                                      }`}
+                                    >
+                                      <span className="w-[3px] h-6 rounded-full bg-amber-500/85 dark:bg-amber-300/85 shrink-0" />
+                                      <ReplyThumbnailBadge
+                                        reply={replyMeta}
+                                        originalMessage={repliedOriginal}
+                                        myUid={profile.uid}
+                                      />
+                                      <div className="min-w-0">
+                                        {replyTargetLabel && (
+                                          <p className="text-[10px] font-medium text-neutral-500 dark:text-neutral-400 leading-tight truncate">
+                                            Replied to {replyTargetLabel}
+                                          </p>
+                                        )}
+                                        <p className="text-xs font-medium text-black dark:text-white leading-tight truncate">
+                                          {stripLeadingMediaEmoji(replyMeta.snippet)}
+                                        </p>
+                                      </div>
+                                    </button>
+                                  );
+                                })()}
+
                                 {msg.kind === 'article' && msg.articleTitle && (
                                   isMine ? (
                                     <UnifiedSentBubble
-                                      withTail={!msg.text}
+                                      withTail={!messageBodyText}
                                       onClick={() => {
                                         if (suppressNextClickRef.current) {
                                           suppressNextClickRef.current = false;
@@ -2336,8 +3296,8 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                                       </div>
                                     </UnifiedSentBubble>
                                   ) : (
-                                    <button
-                                      type="button"
+                                    <UnifiedReceivedBubble
+                                      withTail={!messageBodyText}
                                       onClick={() => {
                                         if (suppressNextClickRef.current) {
                                           suppressNextClickRef.current = false;
@@ -2346,7 +3306,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                                         if (!msg.articleTitle) return;
                                         onOpenArticle(msg.articleTitle, msg.articleLang || 'en');
                                       }}
-                                      className="relative bg-transparent border border-black/10 dark:border-white/15 rounded-2xl hover:bg-black/[0.03] dark:hover:bg-white/[0.04] w-full max-w-[340px] p-3.5 mb-1 text-left transition-all group active:scale-[0.99]"
+                                      className="ml-2.5 w-full max-w-[340px] p-3.5 mb-1 text-black dark:text-white transition-all group active:scale-[0.99] hover:brightness-[0.98] dark:hover:brightness-110"
                                     >
                                       <div className="flex items-start gap-3">
                                         {msg.articleThumbnail && (
@@ -2358,35 +3318,54 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                                         )}
                                         <div className="min-w-0 flex-1 space-y-1">
                                           <div className="flex items-center justify-between gap-1">
-                                            <span className="text-[10px] font-mono uppercase text-neutral-400">
+                                            <span className="text-[10px] font-mono uppercase text-neutral-500 dark:text-neutral-400">
                                               {msg.articleLang || 'en'} · Wikipedia
                                             </span>
-                                            <ArrowUpRight className="w-3.5 h-3.5 shrink-0 text-neutral-400 group-hover:text-black dark:group-hover:text-white" />
+                                            <ArrowUpRight className="w-3.5 h-3.5 shrink-0 text-neutral-500 dark:text-neutral-400 group-hover:text-black dark:group-hover:text-white" />
                                           </div>
                                           <p className="text-sm font-semibold line-clamp-2 text-black dark:text-white">
                                             {msg.articleTitle}
                                           </p>
                                           {msg.articleDescription && (
-                                            <p className="text-xs line-clamp-2 text-neutral-500 dark:text-neutral-400">
+                                            <p className="text-xs line-clamp-2 text-neutral-600 dark:text-neutral-300">
                                               {msg.articleDescription}
                                             </p>
                                           )}
                                         </div>
                                       </div>
-                                    </button>
+                                    </UnifiedReceivedBubble>
                                   )
                                 )}
 
-                                {msg.text && (() => {
-                                  const bundle = parseMediaMessageList(msg.text);
+                                {messageBodyText && (() => {
+                                  const bundle = parseMediaMessageList(messageBodyText);
                                   if (bundle) {
-                                    const openMedia = (entries: LightboxMediaEntry[], entryIdx: number) => {
+                                    const openMedia = (
+                                      entries: LightboxMediaEntry[],
+                                      entryIdx: number,
+                                      allowSave: boolean
+                                    ) => {
                                       if (suppressNextClickRef.current) {
                                         suppressNextClickRef.current = false;
                                         return;
                                       }
-                                      setLightboxGallery({ items: entries, index: entryIdx });
+                                      setLightboxGallery({
+                                        items: entries,
+                                        index: entryIdx,
+                                        allowSave,
+                                      });
                                     };
+                                    const openLimitedMedia = async (
+                                      limitedItems: ParsedChatMediaItem[],
+                                      limitedCaption?: string
+                                    ) => {
+                                      if (suppressNextClickRef.current) {
+                                        suppressNextClickRef.current = false;
+                                        return;
+                                      }
+                                      await openLimitedForMessage(msg, limitedItems, limitedCaption);
+                                    };
+                                    const viewsUsed = mediaViewsMap[msg.id] || 0;
                                     return isMine ? (
                                       <UnifiedSentBubble
                                         withTail
@@ -2396,18 +3375,30 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                                           items={bundle.items}
                                           caption={bundle.caption}
                                           isMine
+                                          viewLimit={bundle.viewLimit ?? null}
+                                          viewsUsed={viewsUsed}
                                           onOpenMedia={openMedia}
+                                          onSavedToast={showToast}
                                         />
                                       </UnifiedSentBubble>
                                     ) : (
-                                      <div className="folio-glass-pill w-fit max-w-[78%] rounded-2xl p-2 text-black dark:text-white">
+                                      <UnifiedReceivedBubble
+                                        withTail
+                                        className="w-fit max-w-[78%] ml-2.5 p-2 text-black dark:text-white"
+                                      >
                                         <ChatMediaView
                                           items={bundle.items}
                                           caption={bundle.caption}
                                           isMine={false}
+                                          viewLimit={bundle.viewLimit ?? null}
+                                          viewsUsed={viewsUsed}
                                           onOpenMedia={openMedia}
+                                          onOpenLimitedMedia={(lItems, lCap) =>
+                                            void openLimitedMedia(lItems, lCap)
+                                          }
+                                          onSavedToast={showToast}
                                         />
-                                      </div>
+                                      </UnifiedReceivedBubble>
                                     );
                                   }
                                   return isMine ? (
@@ -2415,12 +3406,15 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                                       withTail
                                       className="w-fit max-w-[78%] mr-2.5 px-3.5 py-2 text-sm leading-relaxed break-words text-[#1A1604] dark:text-[#FEF9C3]"
                                     >
-                                      {msg.text}
+                                      {messageBodyText}
                                     </UnifiedSentBubble>
                                   ) : (
-                                    <div className="max-w-[78%] text-sm leading-relaxed break-words bg-transparent px-1 py-1 text-black dark:text-white">
-                                      <span>{msg.text}</span>
-                                    </div>
+                                    <UnifiedReceivedBubble
+                                      withTail
+                                      className="w-fit max-w-[78%] ml-2.5 px-3.5 py-2 text-sm leading-relaxed break-words text-black dark:text-white"
+                                    >
+                                      {messageBodyText}
+                                    </UnifiedReceivedBubble>
                                   );
                                 })()}
                               </div>
@@ -2428,7 +3422,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                               {groupedReactions.length > 0 && (
                                 <div
                                   className={`relative z-10 flex items-center gap-1 ${
-                                    isMine ? '-mt-2 mr-3.5 mb-0.5' : '-mt-0.5 ml-1 mb-0.5'
+                                    isMine ? '-mt-2 mr-3.5 mb-0.5' : '-mt-2 ml-3.5 mb-0.5'
                                   } ${selectionMode ? 'pointer-events-none' : ''}`}
                                 >
                                 {groupedReactions.map((r) => (
@@ -2642,7 +3636,14 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                             }`}
                           >
                             <span className="w-[3px] h-6 rounded-full bg-amber-500/85 dark:bg-amber-300/85 shrink-0" />
-                            <CornerUpLeft className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 shrink-0" />
+                            {replyingTo.message.articleTitle || replyMedia ? (
+                              <ReplyThumbnailBadge
+                                originalMessage={replyingTo.message}
+                                myUid={profile.uid}
+                              />
+                            ) : (
+                              <CornerUpLeft className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 shrink-0" />
+                            )}
                             <div className="min-w-0 max-w-[230px] sm:max-w-[320px]">
                               <p className="text-[10px] font-medium text-neutral-500 dark:text-neutral-400 leading-tight truncate">
                                 Reply to {replyingTo.senderName}
@@ -2685,6 +3686,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                                   },
                                 ],
                                 index: 0,
+                                allowSave: true,
                               })
                             }
                             onKeyDown={(e) => {
@@ -2699,6 +3701,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                                     },
                                   ],
                                   index: 0,
+                                  allowSave: true,
                                 });
                               }
                             }}
@@ -2725,7 +3728,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                                 </>
                               )}
                             </div>
-                            <div className="min-w-0 max-w-[200px] sm:max-w-[280px]">
+                            <div className="min-w-0 max-w-[165px] sm:max-w-[235px]">
                               <p className="text-[10px] font-medium text-neutral-500 dark:text-neutral-400 leading-tight truncate">
                                 {item.kind === 'image' ? 'Photo' : 'Video'}
                               </p>
@@ -2737,7 +3740,31 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
+                                setMediaLimitPromptMode('attach');
+                              }}
+                              aria-label="Change view limit"
+                              className={`h-6 px-2 rounded-full text-[10px] font-semibold shrink-0 flex items-center gap-1 transition-all active:scale-95 ${
+                                mediaViewLimit
+                                  ? 'folio-glass-yellow text-[#1A1604] dark:text-[#FEF9C3]'
+                                  : 'folio-glass-pill text-neutral-700 dark:text-neutral-200'
+                              }`}
+                            >
+                              {mediaViewLimit === 1 ? (
+                                <span>1×</span>
+                              ) : mediaViewLimit === 2 ? (
+                                <span>2×</span>
+                              ) : (
+                                <InfinityIcon className="w-3 h-3" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
                                 setPendingMedia([]);
+                                setMediaViewLimit(null);
+                                setMediaLimitConfirmed(false);
+                                setMediaLimitPromptMode(null);
                               }}
                               className="w-6 h-6 rounded-full flex items-center justify-center text-neutral-500 hover:text-black dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 shrink-0 transition-colors"
                               aria-label="Remove attached media"
@@ -2763,6 +3790,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                                     title: p.name,
                                   })),
                                   index: idx,
+                                  allowSave: true,
                                 })
                               }
                               onKeyDown={(e) => {
@@ -2775,6 +3803,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                                       title: p.name,
                                     })),
                                     index: idx,
+                                    allowSave: true,
                                   });
                                 }
                               }}
@@ -2803,7 +3832,15 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  setPendingMedia((prev) => prev.filter((p) => p.id !== item.id));
+                                  setPendingMedia((prev) => {
+                                    const next = prev.filter((p) => p.id !== item.id);
+                                    if (next.length === 0) {
+                                      setMediaViewLimit(null);
+                                      setMediaLimitConfirmed(false);
+                                      setMediaLimitPromptMode(null);
+                                    }
+                                    return next;
+                                  });
                                 }}
                                 aria-label={`Remove ${item.name}`}
                                 className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/65 text-white flex items-center justify-center hover:bg-black transition-colors"
@@ -2812,6 +3849,24 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                               </button>
                             </div>
                           ))}
+                          <button
+                            type="button"
+                            onClick={() => setMediaLimitPromptMode('attach')}
+                            aria-label="Change view limit"
+                            className={`h-8 px-2.5 rounded-xl text-[11px] font-semibold shrink-0 flex items-center gap-1 transition-all active:scale-95 ${
+                              mediaViewLimit
+                                ? 'folio-glass-yellow text-[#1A1604] dark:text-[#FEF9C3]'
+                                : 'folio-glass-pill text-neutral-700 dark:text-neutral-200'
+                            }`}
+                          >
+                            {mediaViewLimit === 1 ? (
+                              <span>1×</span>
+                            ) : mediaViewLimit === 2 ? (
+                              <span>2×</span>
+                            ) : (
+                              <InfinityIcon className="w-3.5 h-3.5" />
+                            )}
+                          </button>
                         </div>
                       )}
 
@@ -2882,7 +3937,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                       aria-label="Attachments"
                       aria-expanded={attachMenuOpen}
                       className={`folio-glass-button touch-none select-none w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
-                        attachHold.held ? 'relative z-20' : ''
+                        attachHold.lifting ? 'relative z-20' : ''
                       } ${
                         attachMenuOpen || attachedArticle || pendingMedia.length > 0
                           ? 'text-black dark:text-white'
@@ -2900,7 +3955,9 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                       {...msgBarHold.handlers}
                       style={msgBarHold.style}
                       className={`flex-1 min-w-0 flex rounded-[20px] ${
-                        msgBarHold.held ? 'relative z-20 folio-no-select touch-none' : composerHeight < 132 ? 'touch-none' : 'touch-pan-y'
+                        msgBarHold.lifting ? 'relative z-20 ' : ''
+                      }${
+                        msgBarHold.held ? 'folio-no-select touch-none' : composerHeight < 132 ? 'touch-none' : 'touch-pan-y'
                       }`}
                     >
                       <textarea
@@ -2930,18 +3987,14 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                       type="submit"
                       {...sendHold.handlers}
                       onMouseDown={(e) => e.preventDefault()}
-                      style={
-                        sendPulse && !sendHold.held
-                          ? { boxShadow: sendHold.style.boxShadow }
-                          : sendHold.style
-                      }
+                      style={sendHold.style}
                       aria-disabled={
                         sending || (!draft.trim() && !attachedArticle && pendingMedia.length === 0)
                       }
                       aria-label="Send message"
                       className={`folio-glass-yellow touch-none select-none w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
-                        sendHold.held ? 'relative z-20' : ''
-                      } ${sendPulse ? 'animate-send-pulse' : ''}`}
+                        sendHold.lifting ? 'relative z-20' : ''
+                      } ${sendPulse && !sendHold.lifting ? 'animate-send-pulse' : ''}`}
                     >
                       {sending ? (
                         <Loader2 className="w-4 h-4 pointer-events-none animate-spin opacity-85" />
@@ -3016,81 +4069,178 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                 </div>
 
                 {/* Focused Preview of Held Message */}
-                <div className={`w-full flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
-                  {message.kind === 'article' && message.articleTitle && (
-                    isMine ? (
-                      <div onClick={(e) => e.stopPropagation()} className="mr-2.5 w-full max-w-[340px]">
-                        <UnifiedSentBubble
-                          withTail={!message.text}
-                          className="w-full p-3.5 mb-1 text-[#1A1604] dark:text-[#FEF9C3]"
-                        >
-                          <p className="text-[10px] font-mono uppercase text-amber-950/65 dark:text-amber-200/75">
-                            {message.articleLang || 'en'} · Wikipedia
-                          </p>
-                          <p className="text-sm font-semibold line-clamp-2 text-neutral-950 dark:text-amber-50 mt-0.5">
-                            {message.articleTitle}
-                          </p>
-                        </UnifiedSentBubble>
-                      </div>
-                    ) : (
-                      <div
-                        onClick={(e) => e.stopPropagation()}
-                        className="folio-glass-pill rounded-2xl w-full max-w-[340px] p-3.5 mb-1 text-left"
-                      >
-                        <p className="text-[10px] font-mono uppercase text-neutral-400">
-                          {message.articleLang || 'en'} · Wikipedia
-                        </p>
-                        <p className="text-sm font-semibold line-clamp-2 text-black dark:text-white mt-0.5">
-                          {message.articleTitle}
-                        </p>
-                      </div>
-                    )
-                  )}
-
-                  {message.text && (() => {
-                    const bundle = parseMediaMessageList(message.text);
-                    if (bundle) {
-                      return isMine ? (
-                        <div onClick={(e) => e.stopPropagation()} className="w-fit max-w-[78%] mr-2.5">
-                          <UnifiedSentBubble
-                            withTail
-                            className="w-full p-2 text-[#1A1604] dark:text-[#FEF9C3]"
+                {(() => {
+                  const { reply: focusedReply, body: focusedBody } = stripReplyPrefix(
+                    message.text || ''
+                  );
+                  const focusedReplyTarget = focusedReply
+                    ? focusedReply.senderName === profile.displayName
+                      ? isMine
+                        ? 'yourself'
+                        : 'you'
+                      : focusedReply.senderName || ''
+                    : '';
+                  return (
+                    <div className={`w-full flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
+                      {focusedReply && (() => {
+                        const focusedReplyOrig = focusedReply.replyToId
+                          ? messageByIdMap.get(focusedReply.replyToId)
+                          : undefined;
+                        return (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setActiveReactionTarget(null);
+                              void handleOpenReplyTarget(focusedReplyOrig, focusedReply);
+                            }}
+                            className={`folio-glass-pill rounded-2xl px-2.5 py-1.5 mb-1 max-w-[76%] flex items-center gap-2 text-left cursor-pointer active:scale-[0.98] transition-transform ${
+                              isMine ? 'mr-2.5' : 'ml-2.5'
+                            }`}
                           >
-                            <ChatMediaView items={bundle.items} caption={bundle.caption} isMine />
-                          </UnifiedSentBubble>
-                        </div>
-                      ) : (
-                        <div
-                          onClick={(e) => e.stopPropagation()}
-                          className="folio-glass-pill w-fit max-w-[78%] rounded-2xl p-2 text-black dark:text-white"
-                        >
-                          <ChatMediaView
-                            items={bundle.items}
-                            caption={bundle.caption}
-                            isMine={false}
-                          />
-                        </div>
-                      );
-                    }
-                    return isMine ? (
-                      <div onClick={(e) => e.stopPropagation()} className="w-fit max-w-[78%] mr-2.5">
-                        <UnifiedSentBubble
-                          withTail
-                          className="w-full px-3.5 py-2 text-sm leading-relaxed break-words text-[#1A1604] dark:text-[#FEF9C3]"
-                        >
-                          {message.text}
-                        </UnifiedSentBubble>
-                      </div>
-                    ) : (
-                      <div
-                        onClick={(e) => e.stopPropagation()}
-                        className="folio-glass-pill max-w-[78%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed break-words text-black dark:text-white"
-                      >
-                        {message.text}
-                      </div>
-                    );
-                  })()}
-                </div>
+                            <span className="w-[3px] h-6 rounded-full bg-amber-500/85 dark:bg-amber-300/85 shrink-0" />
+                            <ReplyThumbnailBadge
+                              reply={focusedReply}
+                              originalMessage={focusedReplyOrig}
+                              myUid={profile.uid}
+                            />
+                            <div className="min-w-0">
+                              {focusedReplyTarget && (
+                                <p className="text-[10px] font-medium text-neutral-500 dark:text-neutral-400 leading-tight truncate">
+                                  Replied to {focusedReplyTarget}
+                                </p>
+                              )}
+                              <p className="text-xs font-medium text-black dark:text-white leading-tight truncate">
+                                {stripLeadingMediaEmoji(focusedReply.snippet)}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })()}
+
+                      {message.kind === 'article' && message.articleTitle && (
+                        isMine ? (
+                          <div onClick={(e) => e.stopPropagation()} className="mr-2.5 w-full max-w-[340px]">
+                            <UnifiedSentBubble
+                              withTail={!focusedBody}
+                              onClick={() => {
+                                setActiveReactionTarget(null);
+                                if (message.articleTitle) {
+                                  onOpenArticle(message.articleTitle, message.articleLang || 'en');
+                                }
+                              }}
+                              className="w-full p-3.5 mb-1 text-[#1A1604] dark:text-[#FEF9C3] active:scale-[0.99] transition-transform"
+                            >
+                              <p className="text-[10px] font-mono uppercase text-amber-950/65 dark:text-amber-200/75">
+                                {message.articleLang || 'en'} · Wikipedia
+                              </p>
+                              <p className="text-sm font-semibold line-clamp-2 text-neutral-950 dark:text-amber-50 mt-0.5">
+                                {message.articleTitle}
+                              </p>
+                            </UnifiedSentBubble>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setActiveReactionTarget(null);
+                              if (message.articleTitle) {
+                                onOpenArticle(message.articleTitle, message.articleLang || 'en');
+                              }
+                            }}
+                            className="folio-glass-pill rounded-2xl w-full max-w-[340px] p-3.5 mb-1 text-left cursor-pointer active:scale-[0.99] transition-transform"
+                          >
+                            <p className="text-[10px] font-mono uppercase text-neutral-400">
+                              {message.articleLang || 'en'} · Wikipedia
+                            </p>
+                            <p className="text-sm font-semibold line-clamp-2 text-black dark:text-white mt-0.5">
+                              {message.articleTitle}
+                            </p>
+                          </button>
+                        )
+                      )}
+
+                      {focusedBody && (() => {
+                        const bundle = parseMediaMessageList(focusedBody);
+                        if (bundle) {
+                          const previewViewsUsed = mediaViewsMap[message.id] || 0;
+                          const openFromFocused = (
+                            entries: LightboxMediaEntry[],
+                            entryIdx: number,
+                            allowSave: boolean
+                          ) => {
+                            setActiveReactionTarget(null);
+                            setLightboxGallery({
+                              items: entries,
+                              index: entryIdx,
+                              allowSave,
+                            });
+                          };
+                          const openLimitedFromFocused = (
+                            lItems: ParsedChatMediaItem[],
+                            lCap?: string
+                          ) => {
+                            setActiveReactionTarget(null);
+                            void openLimitedForMessage(message, lItems, lCap);
+                          };
+                          return isMine ? (
+                            <div onClick={(e) => e.stopPropagation()} className="w-fit max-w-[78%] mr-2.5">
+                              <UnifiedSentBubble
+                                withTail
+                                className="w-full p-2 text-[#1A1604] dark:text-[#FEF9C3]"
+                              >
+                                <ChatMediaView
+                                  items={bundle.items}
+                                  caption={bundle.caption}
+                                  isMine
+                                  viewLimit={bundle.viewLimit ?? null}
+                                  viewsUsed={previewViewsUsed}
+                                  isPreviewOnly
+                                  onOpenMedia={openFromFocused}
+                                  onOpenLimitedMedia={openLimitedFromFocused}
+                                />
+                              </UnifiedSentBubble>
+                            </div>
+                          ) : (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="folio-glass-pill w-fit max-w-[78%] rounded-2xl p-2 text-black dark:text-white"
+                            >
+                              <ChatMediaView
+                                items={bundle.items}
+                                caption={bundle.caption}
+                                isMine={false}
+                                viewLimit={bundle.viewLimit ?? null}
+                                viewsUsed={previewViewsUsed}
+                                isPreviewOnly
+                                onOpenMedia={openFromFocused}
+                                onOpenLimitedMedia={openLimitedFromFocused}
+                              />
+                            </div>
+                          );
+                        }
+                        return isMine ? (
+                          <div onClick={(e) => e.stopPropagation()} className="w-fit max-w-[78%] mr-2.5">
+                            <UnifiedSentBubble
+                              withTail
+                              className="w-full px-3.5 py-2 text-sm leading-relaxed break-words text-[#1A1604] dark:text-[#FEF9C3]"
+                            >
+                              {focusedBody}
+                            </UnifiedSentBubble>
+                          </div>
+                        ) : (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="folio-glass-pill max-w-[78%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed break-words text-black dark:text-white"
+                          >
+                            {focusedBody}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  );
+                })()}
 
                 {/* Instagram-style Message Actions Menu */}
                 <div
@@ -3218,11 +4368,19 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                       className="px-2.5 py-2 rounded-2xl flex items-center justify-between gap-3 hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <div
-                          className="w-8 h-8 rounded-full flex items-center justify-center text-white text-xs font-semibold shrink-0"
-                          style={{ backgroundColor: peer.avatarColor }}
-                        >
-                          {peer.displayName.slice(0, 1).toUpperCase()}
+                        <div className="relative shrink-0">
+                          <div
+                            className="w-8 h-8 rounded-full flex items-center justify-center text-white text-xs font-semibold"
+                            style={{ backgroundColor: peer.avatarColor }}
+                          >
+                            {peer.displayName.slice(0, 1).toUpperCase()}
+                          </div>
+                          {peer.uid !== profile.uid && onlineUids.has(peer.uid) && (
+                            <span
+                              aria-label="Online"
+                              className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-yellow-400 ring-2 ring-white dark:ring-[#0B0B0B]"
+                            />
+                          )}
                         </div>
                         <div className="min-w-0">
                           <p className="text-xs font-semibold text-black dark:text-white truncate">
@@ -3263,32 +4421,223 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
           </div>
         </div>
       )}
+      {/* WhatsApp-style View Limit Prompt Before Sending Media */}
+      {mediaLimitPromptMode && pendingMedia.length > 0 && (() => {
+        const previewItem = pendingMedia[0];
+        const count = pendingMedia.length;
+        const chooseLimit = (limit: MediaViewLimit) => {
+          setMediaViewLimit(limit);
+          setMediaLimitConfirmed(true);
+          const mode = mediaLimitPromptMode;
+          setMediaLimitPromptMode(null);
+          if (mode === 'send') {
+            void handleSend(undefined, undefined, limit);
+          }
+        };
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Choose media view limit"
+            onClick={() => setMediaLimitPromptMode(null)}
+            className="fixed inset-0 z-50 bg-black/25 dark:bg-black/55 backdrop-blur-md flex items-center justify-center p-4 animate-folio-enter"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="folio-glass rounded-3xl w-full max-w-xs p-4 space-y-3.5 shadow-2xl"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="relative w-10 h-10 rounded-xl overflow-hidden bg-black/10 dark:bg-white/10 shrink-0">
+                    {previewItem.kind === 'image' ? (
+                      <img
+                        src={previewItem.dataUrl}
+                        alt=""
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <>
+                        <video
+                          src={previewItem.dataUrl}
+                          muted
+                          playsInline
+                          className="w-full h-full object-cover"
+                        />
+                        <div className="absolute inset-0 bg-black/30 flex items-center justify-center">
+                          <Play className="w-3.5 h-3.5 text-white fill-white" />
+                        </div>
+                      </>
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-black dark:text-white leading-tight">
+                      {count > 1
+                        ? `Send ${count} items`
+                        : previewItem.kind === 'image'
+                          ? 'Send photo'
+                          : 'Send video'}
+                    </p>
+                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-tight mt-0.5">
+                      Choose how many times they can view
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMediaLimitPromptMode(null)}
+                  aria-label="Close view limit options"
+                  className="w-7 h-7 rounded-full flex items-center justify-center text-neutral-500 hover:text-black dark:hover:text-white shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => chooseLimit(1)}
+                  className={`w-full text-left px-3 py-2.5 rounded-2xl flex items-center gap-3 transition-all active:scale-[0.98] ${
+                    mediaLimitConfirmed && mediaViewLimit === 1
+                      ? 'folio-glass-yellow text-[#1A1604] dark:text-[#FEF9C3]'
+                      : 'hover:bg-black/5 dark:hover:bg-white/10 text-black dark:text-white'
+                  }`}
+                >
+                  <div className="folio-glass-pill w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold tabular-nums shrink-0">
+                    1×
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold leading-tight">1 time</p>
+                    <p className="text-[11px] opacity-70 leading-tight mt-0.5">
+                      View once · Cannot be saved
+                    </p>
+                  </div>
+                  {mediaLimitConfirmed && mediaViewLimit === 1 && (
+                    <Check className="w-4 h-4 shrink-0" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => chooseLimit(2)}
+                  className={`w-full text-left px-3 py-2.5 rounded-2xl flex items-center gap-3 transition-all active:scale-[0.98] ${
+                    mediaLimitConfirmed && mediaViewLimit === 2
+                      ? 'folio-glass-yellow text-[#1A1604] dark:text-[#FEF9C3]'
+                      : 'hover:bg-black/5 dark:hover:bg-white/10 text-black dark:text-white'
+                  }`}
+                >
+                  <div className="folio-glass-pill w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold tabular-nums shrink-0">
+                    2×
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold leading-tight">2 times</p>
+                    <p className="text-[11px] opacity-70 leading-tight mt-0.5">
+                      View twice · Cannot be saved
+                    </p>
+                  </div>
+                  {mediaLimitConfirmed && mediaViewLimit === 2 && (
+                    <Check className="w-4 h-4 shrink-0" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => chooseLimit(null)}
+                  className={`w-full text-left px-3 py-2.5 rounded-2xl flex items-center gap-3 transition-all active:scale-[0.98] ${
+                    mediaLimitConfirmed && mediaViewLimit === null
+                      ? 'folio-glass-yellow text-[#1A1604] dark:text-[#FEF9C3]'
+                      : 'hover:bg-black/5 dark:hover:bg-white/10 text-black dark:text-white'
+                  }`}
+                >
+                  <div className="folio-glass-pill w-9 h-9 rounded-full flex items-center justify-center shrink-0">
+                    <InfinityIcon className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold leading-tight">Unlimited</p>
+                    <p className="text-[11px] opacity-70 leading-tight mt-0.5">
+                      Always visible · Recipient can save
+                    </p>
+                  </div>
+                  {mediaLimitConfirmed && mediaViewLimit === null && (
+                    <Check className="w-4 h-4 shrink-0" />
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Fullscreen Media Gallery Lightbox (Photo & Video) */}
       {lightboxGallery && lightboxGallery.items[lightboxGallery.index] && (() => {
         const current = lightboxGallery.items[lightboxGallery.index];
         const total = lightboxGallery.items.length;
+        const canSave = lightboxGallery.allowSave !== false;
+        const shielded = !canSave && privacyShieldActive;
+        const handleSaveCurrentLightbox = async (e: React.MouseEvent) => {
+          e.stopPropagation();
+          if (!canSave || savingLightbox) return;
+          setSavingLightbox(true);
+          try {
+            await saveMediaToDevice(current.src, current.kind, current.title);
+            showToast('Saved to device');
+          } finally {
+            setSavingLightbox(false);
+          }
+        };
         return (
           <div
             role="dialog"
             aria-modal="true"
             aria-label={current.kind === 'video' ? 'Video preview' : 'Image preview'}
             onClick={() => setLightboxGallery(null)}
-            className="fixed inset-0 z-[60] bg-black/90 backdrop-blur-md flex flex-col items-center justify-center p-4 animate-folio-enter"
+            className={`fixed inset-0 z-[60] bg-black/90 backdrop-blur-md flex flex-col items-center justify-center p-4 animate-folio-enter ${
+              !canSave ? 'folio-protected-screen folio-protected-media' : ''
+            }`}
           >
+            {(lightboxGallery.viewLimitLabel || !canSave) && (
+              <div className="folio-glass-pill fixed top-4 left-4 z-20 px-3 py-1 rounded-full text-xs font-semibold text-black dark:text-white flex items-center gap-1.5">
+                <Lock className="w-3 h-3 shrink-0" />
+                <span>
+                  {lightboxGallery.viewLimitLabel
+                    ? `${lightboxGallery.viewLimitLabel} · No screenshots`
+                    : 'No screenshots'}
+                </span>
+              </div>
+            )}
+
             {total > 1 && (
-              <div className="folio-glass-pill fixed top-4 left-1/2 -translate-x-1/2 z-10 px-3 py-1 rounded-full text-xs font-semibold tabular-nums text-black dark:text-white">
+              <div className="folio-glass-pill fixed top-4 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-full text-xs font-semibold tabular-nums text-black dark:text-white">
                 {lightboxGallery.index + 1} / {total}
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={() => setLightboxGallery(null)}
-              aria-label="Close preview"
-              className="folio-glass-pill fixed top-4 right-4 z-10 w-9 h-9 rounded-full flex items-center justify-center text-black dark:text-white"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="fixed top-4 right-4 z-20 flex items-center gap-2">
+              {canSave && (
+                <button
+                  type="button"
+                  onClick={(e) => void handleSaveCurrentLightbox(e)}
+                  disabled={savingLightbox}
+                  aria-label={current.kind === 'video' ? 'Save video' : 'Save photo'}
+                  className="folio-glass-pill h-9 px-3 rounded-full flex items-center gap-1.5 text-xs font-semibold text-black dark:text-white active:scale-95 transition-transform"
+                >
+                  {savingLightbox ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  <span>Save</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setLightboxGallery(null)}
+                aria-label="Close preview"
+                className="folio-glass-pill w-9 h-9 rounded-full flex items-center justify-center text-black dark:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
             {total > 1 && (
               <>
@@ -3303,7 +4652,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                     );
                   }}
                   aria-label="Previous media"
-                  className="folio-glass-pill fixed left-3 sm:left-5 top-1/2 -translate-y-1/2 z-10 w-9 h-9 rounded-full flex items-center justify-center text-black dark:text-white active:scale-95 transition-transform"
+                  className="folio-glass-pill fixed left-3 sm:left-5 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full flex items-center justify-center text-black dark:text-white active:scale-95 transition-transform"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
@@ -3316,30 +4665,81 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                     );
                   }}
                   aria-label="Next media"
-                  className="folio-glass-pill fixed right-3 sm:right-5 top-1/2 -translate-y-1/2 z-10 w-9 h-9 rounded-full flex items-center justify-center text-black dark:text-white active:scale-95 transition-transform"
+                  className="folio-glass-pill fixed right-3 sm:right-5 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full flex items-center justify-center text-black dark:text-white active:scale-95 transition-transform"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
               </>
             )}
 
-            <div onClick={(e) => e.stopPropagation()} className="max-w-full flex items-center justify-center">
+            <div
+              onClick={(e) => e.stopPropagation()}
+              onContextMenu={(e) => {
+                if (!canSave) e.preventDefault();
+              }}
+              onDragStart={(e) => {
+                if (!canSave) e.preventDefault();
+              }}
+              className="relative max-w-full flex items-center justify-center"
+            >
+              {shielded && (
+                <div className="absolute inset-0 z-30 rounded-2xl bg-black flex flex-col items-center justify-center text-center px-6 py-8 gap-3 border border-white/10">
+                  <div className="w-12 h-12 rounded-full bg-white/10 flex items-center justify-center text-white">
+                    <Lock className="w-5 h-5" />
+                  </div>
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold text-white">
+                      Screenshots disabled
+                    </p>
+                    <p className="text-xs text-neutral-400 max-w-[240px]">
+                      Hidden while switching apps or when capture is detected.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPrivacyShieldActive(false);
+                    }}
+                    className="mt-1 px-4 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-xs font-semibold text-white transition-colors active:scale-95"
+                  >
+                    Tap to resume
+                  </button>
+                </div>
+              )}
+
               {current.kind === 'video' ? (
                 <video
                   key={current.src}
                   src={current.src}
-                  controls
+                  controls={!shielded}
+                  controlsList={!canSave ? 'nodownload noremoteplayback noplaybackrate' : undefined}
+                  disablePictureInPicture={!canSave}
                   autoPlay
                   playsInline
-                  className="max-w-full max-h-[78vh] rounded-2xl bg-black shadow-2xl"
+                  className={`max-w-full max-h-[78vh] rounded-2xl bg-black shadow-2xl ${
+                    shielded ? 'opacity-0 invisible pointer-events-none' : ''
+                  }`}
                 />
               ) : (
-                <img
-                  key={current.src}
-                  src={current.src}
-                  alt={current.title || 'Photo preview'}
-                  className="max-w-full max-h-[80vh] rounded-2xl object-contain shadow-2xl"
-                />
+                <div className="relative">
+                  <img
+                    key={current.src}
+                    src={current.src}
+                    alt={current.title || 'Photo preview'}
+                    draggable={canSave}
+                    className={`max-w-full max-h-[80vh] rounded-2xl object-contain shadow-2xl ${
+                      !canSave ? 'pointer-events-none folio-protected-media' : ''
+                    } ${shielded ? 'opacity-0 invisible' : ''}`}
+                  />
+                  {!canSave && !shielded && (
+                    <div
+                      aria-hidden="true"
+                      onContextMenu={(e) => e.preventDefault()}
+                      className="absolute inset-0 z-10 folio-protected-media"
+                    />
+                  )}
+                </div>
               )}
             </div>
 

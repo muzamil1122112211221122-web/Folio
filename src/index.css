@@ -188,6 +188,44 @@
   filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.45));
 }
 
+.folio-glass-neutral-fill {
+  background-color: rgba(242, 243, 247, 0.58);
+  -webkit-backdrop-filter: blur(24px) saturate(195%);
+  backdrop-filter: blur(24px) saturate(195%);
+  -webkit-transform: translateZ(0);
+  transform: translateZ(0);
+}
+
+.dark .folio-glass-neutral-fill {
+  background-color: rgba(44, 44, 48, 0.56);
+  -webkit-backdrop-filter: blur(24px) saturate(195%);
+  backdrop-filter: blur(24px) saturate(195%);
+}
+
+.folio-glass-neutral-inner-rim {
+  stroke: rgba(255, 255, 255, 0.86);
+}
+
+.dark .folio-glass-neutral-inner-rim {
+  stroke: rgba(255, 255, 255, 0.16);
+}
+
+.folio-glass-neutral-border {
+  stroke: rgba(0, 0, 0, 0.07);
+}
+
+.dark .folio-glass-neutral-border {
+  stroke: rgba(255, 255, 255, 0.14);
+}
+
+.folio-received-svg-shadow {
+  filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.07));
+}
+
+.dark .folio-received-svg-shadow {
+  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.42));
+}
+
 .folio-glass-bar {
   background: linear-gradient(
     to bottom,
@@ -311,11 +349,8 @@
   0% {
     transform: scale(1);
   }
-  40% {
-    transform: scale(0.84);
-  }
-  75% {
-    transform: scale(1.08);
+  42% {
+    transform: scale(1.22);
   }
   100% {
     transform: scale(1);
@@ -638,3 +673,19 @@
   border-color: rgba(255, 255, 255, 0.12);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
+
+.folio-protected-media {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+@media print {
+  .folio-protected-screen {
+    display: none !important;
+    visibility: hidden !important;
+    opacity: 0 !important;
+  }
+}
+

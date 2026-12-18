@@ -10,8 +10,14 @@ import { PeopleView } from './components/PeopleView';
 import { ArticleView } from './components/ArticleView';
 import { BottomDock } from './components/BottomDock';
 import { ChatDrawer } from './components/ChatDrawer';
+import { CallOverlay } from './components/CallOverlay';
 import { ProfileView } from './components/ProfileView';
+import { StoryOverlays } from './components/StoriesStrip';
+import { UserProfileModal } from './components/UserProfileModal';
 import { AuthModal } from './components/AuthModal';
+import { useCallManager } from './services/calls';
+import { startOnlinePresence, useOnlineUsers } from './services/presence';
+import { subscribeStories, useActiveStoryAuthorUids } from './services/stories';
 import { isMissingSchemaError, logOut, supabase } from './lib/supabase';
 import {
   getUserProfile,
@@ -183,6 +189,12 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [randomLoading, setRandomLoading] = useState(false);
   const [inChatThread, setInChatThread] = useState(false);
+  const [viewedProfileUser, setViewedProfileUser] = useState<HandleProfile | null>(null);
+  const [storyComposerOpen, setStoryComposerOpen] = useState(false);
+  const [storyViewerTarget, setStoryViewerTarget] = useState<{
+    authorUid: string;
+    ts: number;
+  } | null>(null);
   const keyboardOpen = useKeyboardOpen();
 
   // Account, Social, Friend Requests & Real-time Chat State (Supabase)
@@ -274,6 +286,7 @@ export default function App() {
     const unsubOutgoing = subscribeOutgoingFriendRequests(authUser.id, setOutgoingRequests);
     const unsubFollowers = subscribeFollowers(authUser.id, setFollowers);
     const unsubFollowing = subscribeFollowing(authUser.id, setFollowing);
+    const unsubStories = subscribeStories(authUser.id, () => {});
 
     return () => {
       unsubSaved();
@@ -282,8 +295,18 @@ export default function App() {
       unsubOutgoing();
       unsubFollowers();
       unsubFollowing();
+      unsubStories();
     };
   }, [authReady, authUser, profile]);
+
+  const onlineUids = useOnlineUsers();
+  const activeStoryUids = useActiveStoryAuthorUids(profile?.uid);
+  const callController = useCallManager(profile, preferences.soundEnabled);
+
+  useEffect(() => {
+    if (!authReady || !authUser || !profile?.uid) return;
+    return startOnlinePresence(profile.uid);
+  }, [authReady, authUser, profile?.uid]);
 
   const savedArticles = profile && remoteSaved !== null ? remoteSaved : localSaved;
 
@@ -583,10 +606,23 @@ export default function App() {
   }, []);
 
   const handleStartChatWithPeer = useCallback((peer: HandleProfile) => {
+    setViewedProfileUser(null);
     setChatInitialPeer(peer);
     window.location.hash = '#chat';
     setRoute((prev) => ({ ...prev, tab: 'chat', articleTitle: null }));
   }, []);
+
+  const handleOpenStoryAuthor = useCallback((authorUid: string) => {
+    setViewedProfileUser(null);
+    setStoryViewerTarget({ authorUid, ts: Date.now() });
+  }, []);
+
+  const handleOpenStoryComposer = useCallback(() => {
+    setViewedProfileUser(null);
+    setStoryComposerOpen(true);
+  }, []);
+
+  const storyOverlayOpen = storyComposerOpen || Boolean(storyViewerTarget);
 
   const handleLogout = useCallback(async () => {
     setAuthModalOpen(false);
@@ -633,7 +669,7 @@ export default function App() {
           route.tab === 'chat' ? 'pb-0' : 'pb-24'
         }`}
       >
-        {!(route.tab === 'chat' && inChatThread) && (
+        {!(storyOverlayOpen || (route.tab === 'chat' && inChatThread)) && (
           <Header
             activeTab={route.tab}
             preferences={preferences}
@@ -686,6 +722,8 @@ export default function App() {
               soundEnabled={preferences.soundEnabled}
               onOpenAuth={handleOpenAuth}
               onStartChat={handleStartChatWithPeer}
+              onOpenProfile={setViewedProfileUser}
+              onOpenStory={handleOpenStoryAuthor}
             />
           )}
 
@@ -699,7 +737,11 @@ export default function App() {
               soundEnabled={preferences.soundEnabled}
               keyboardOpen={keyboardOpen}
               onThreadActiveChange={setInChatThread}
+              onOpenUserProfile={setViewedProfileUser}
+              onOpenStoryAuthor={handleOpenStoryAuthor}
+              onOpenStoryComposer={handleOpenStoryComposer}
               onOpenArticle={(title, lang) => openArticle(title, lang || preferences.language)}
+              onStartCall={(peer, mode) => void callController.startCall(peer, mode)}
               onClearPreattach={() => setPreattachCurrentArticle(false)}
               onClearInitialPeer={() => setChatInitialPeer(null)}
             />
@@ -723,6 +765,8 @@ export default function App() {
               }
               onOpenPeople={() => navigateToTab('people')}
               onDiscover={() => navigateToTab('discover')}
+              onOpenStory={() => handleOpenStoryAuthor(profile.uid)}
+              onAddStory={handleOpenStoryComposer}
               onProfileUpdated={(nextProfile) => setProfile(nextProfile)}
               onLogout={handleLogout}
             />
@@ -788,7 +832,7 @@ export default function App() {
           unreadCount={totalUnreadCount}
           requestCount={incomingRequests.length}
           hasActiveArticle={route.tab === 'article' && Boolean(lastArticle)}
-          hidden={keyboardOpen || (route.tab === 'chat' && inChatThread)}
+          hidden={keyboardOpen || storyOverlayOpen || (route.tab === 'chat' && inChatThread)}
           profile={profile}
           onNavigate={navigateToTab}
           onToggleChat={() =>
@@ -814,6 +858,39 @@ export default function App() {
             setProfile(nextProfile);
           }}
           onRetrySchema={() => loadProfileForUser(authUser)}
+        />
+
+        <CallOverlay call={callController} onlineUids={onlineUids} />
+
+        <UserProfileModal
+          user={viewedProfileUser}
+          me={profile}
+          onlineUids={onlineUids}
+          activeStoryUids={activeStoryUids}
+          followers={followers}
+          following={following}
+          incomingRequests={incomingRequests}
+          outgoingRequests={outgoingRequests}
+          onClose={() => setViewedProfileUser(null)}
+          onStartChat={handleStartChatWithPeer}
+          onStartCall={(peer, mode) => {
+            setViewedProfileUser(null);
+            void callController.startCall(peer, mode);
+          }}
+          onViewStory={handleOpenStoryAuthor}
+        />
+
+        <StoryOverlays
+          profile={profile}
+          onlineUids={onlineUids}
+          following={following}
+          followers={followers}
+          threads={threads}
+          composerOpen={storyComposerOpen}
+          viewerTarget={storyViewerTarget}
+          onCloseComposer={() => setStoryComposerOpen(false)}
+          onCloseViewer={() => setStoryViewerTarget(null)}
+          onOpenProfile={setViewedProfileUser}
         />
       </div>
     </AppErrorBoundary>
