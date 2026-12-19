@@ -15,6 +15,7 @@ interface ReaderSettingsPopoverProps {
   profile?: UserProfile | null;
   onUpdate: (next: Partial<ReaderPreferences>) => void;
   onLogout?: () => void;
+  className?: string;
 }
 
 export const ReaderSettingsPopover: React.FC<ReaderSettingsPopoverProps> = ({
@@ -22,6 +23,7 @@ export const ReaderSettingsPopover: React.FC<ReaderSettingsPopoverProps> = ({
   profile,
   onUpdate,
   onLogout,
+  className = '',
 }) => {
   const applyUpdate = (next: Partial<ReaderPreferences>) => {
     const willPlaySound = next.soundEnabled !== undefined ? next.soundEnabled : preferences.soundEnabled;
@@ -32,7 +34,7 @@ export const ReaderSettingsPopover: React.FC<ReaderSettingsPopoverProps> = ({
   };
 
   return (
-    <div className="folio-glass w-[min(18rem,calc(100vw-1rem))] p-4 rounded-3xl space-y-4 text-sm shadow-[0_20px_50px_-14px_rgba(0,0,0,0.22)] dark:shadow-[0_22px_54px_-12px_rgba(0,0,0,0.68)]">
+    <div className={`folio-glass w-[min(18rem,calc(100vw-1rem))] p-4 rounded-3xl space-y-4 text-sm shadow-[0_20px_50px_-14px_rgba(0,0,0,0.22)] dark:shadow-[0_22px_54px_-12px_rgba(0,0,0,0.68)] ${className}`}>
       {/* Theme Toggle */}
       <div>
         <div className="text-xs font-medium text-neutral-500 dark:text-neutral-400 mb-2">

@@ -324,8 +324,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       e.target.value = '';
       return;
     }
-    if (file.type && !file.type.startsWith('image/')) {
+    const looksLikeImage =
+      file.type.startsWith('image/') ||
+      (!file.type && /\.(png|jpe?g|webp|gif)$/i.test(file.name || ''));
+    if (!looksLikeImage) {
       setSaveError('Please choose an image file.');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setSaveError('Image must be under 10 MB.');
       e.target.value = '';
       return;
     }
@@ -687,7 +695,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   </span>
                 </div>
                 <div className="relative">
-                  <AtSign className="w-3.5 h-3.5 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <AtSign className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
                   <input
                     type="text"
                     required
@@ -698,7 +706,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     className="folio-glass-subtle w-full rounded-2xl pl-8 pr-8 py-2 text-sm text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
                   />
                   {checkingHandle && (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-neutral-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-neutral-500 dark:text-neutral-400 absolute right-3 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
                   )}
                 </div>
                 <p className="mt-1 text-[11px] text-neutral-500 dark:text-neutral-400">
@@ -977,6 +985,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         src={coverSrc}
                         alt={item.title}
                         loading="lazy"
+                        referrerPolicy="no-referrer"
                         className="w-full h-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-105"
                       />
                       <div

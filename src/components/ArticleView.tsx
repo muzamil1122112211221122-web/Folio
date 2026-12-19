@@ -339,7 +339,7 @@ export const ArticleView: React.FC<ArticleViewProps> = ({
         aria-hidden="true"
         className="fixed top-0 inset-x-0 z-30 pointer-events-none flex justify-center px-4 pt-[max(0.75rem,env(safe-area-inset-top))]"
       >
-        <div className="folio-glass relative rounded-full p-1.5 w-full max-w-[260px] sm:max-w-[340px] shadow-[0_12px_32px_-10px_rgba(0,0,0,0.18)] dark:shadow-[0_14px_36px_-8px_rgba(0,0,0,0.6)] backdrop-blur-2xl">
+        <div className="folio-glass relative rounded-full p-1.5 w-full max-w-[260px] sm:max-w-[340px] shadow-[0_12px_32px_-10px_rgba(0,0,0,0.18)] dark:shadow-[0_14px_36px_-8px_rgba(0,0,0,0.6)]">
           <span
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 rounded-full bg-gradient-to-b from-white/60 via-white/15 to-white/40 dark:from-white/[0.14] dark:via-white/[0.03] dark:to-white/[0.09] ring-1 ring-inset ring-white/80 dark:ring-white/15"
@@ -358,7 +358,7 @@ export const ArticleView: React.FC<ArticleViewProps> = ({
       {/* Vertical Frosted-Glass Pill Bar (Right Side) */}
       <div className="fixed right-2.5 sm:right-4 top-1/2 -translate-y-1/2 z-30 pointer-events-none">
         <div ref={floatingBarRef} className="relative pointer-events-auto">
-          <div className="folio-glass relative rounded-full p-1.5 flex flex-col items-center gap-1 shadow-[0_14px_38px_-10px_rgba(0,0,0,0.2)] dark:shadow-[0_16px_42px_-8px_rgba(0,0,0,0.65)] backdrop-blur-2xl">
+          <div className="folio-glass relative rounded-full p-1.5 flex flex-col items-center gap-1 shadow-[0_14px_38px_-10px_rgba(0,0,0,0.2)] dark:shadow-[0_16px_42px_-8px_rgba(0,0,0,0.65)]">
             {/* Inner specular frosted glass rim & sheen */}
             <span
               aria-hidden="true"
@@ -832,8 +832,7 @@ const LightboxModal: React.FC<LightboxModalProps> = ({
   const current = items[currentIndex];
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex flex-col items-center justify-center p-4 sm:p-8"
-      style={{ WebkitBackdropFilter: 'blur(16px)' }}
+      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-lg flex flex-col items-center justify-center p-4 sm:p-8"
       role="dialog"
       aria-modal="true"
       aria-label="Media viewer"

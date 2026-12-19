@@ -722,6 +722,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                           src={coverSrc}
                           alt={item.title}
                           loading="lazy"
+                          referrerPolicy="no-referrer"
                           className="w-full h-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-105"
                         />
                         <div

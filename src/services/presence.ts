@@ -308,7 +308,7 @@ export function useUserLastActive(uid: string | null | undefined, isOnline: bool
       });
     };
     load();
-    const interval = window.setInterval(load, 20_000);
+    const interval = window.setInterval(load, 45_000);
     return () => {
       active = false;
       lastActiveListeners.delete(onLiveUpdate);

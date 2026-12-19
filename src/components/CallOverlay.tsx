@@ -156,7 +156,10 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ call, onlineUids }) =>
 
   const isIncoming = call.callState === 'incoming';
   const isVideo = call.callMode === 'video';
-  const hasRemoteVideo = Boolean(call.remoteStream && call.remoteStream.getVideoTracks().length > 0);
+  const hasRemoteVideo = Boolean(
+    call.remoteStream &&
+      call.remoteStream.getVideoTracks().some((t) => t.readyState !== 'ended' && !t.muted)
+  );
   const hasLocalVideo = Boolean(
     call.localStream &&
       call.localStream.getVideoTracks().some((t) => t.readyState !== 'ended') &&
@@ -295,9 +298,11 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ call, onlineUids }) =>
       if (ev.pointerId !== pointerId) return;
       cleanup();
       if (!moved) {
-        // Click/Tap on PIP -> Swap our video / their video fullscreen like WhatsApp
-        setDragPos(null);
-        setFullscreenSource((prev) => (prev === 'remote' ? 'local' : 'remote'));
+        // Click/Tap on PIP -> Swap our video / their video fullscreen only once connected
+        if (call.callState === 'connected' && hasRemoteVideo) {
+          setDragPos(null);
+          setFullscreenSource((prev) => (prev === 'remote' ? 'local' : 'remote'));
+        }
         return;
       }
 
@@ -376,6 +381,9 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ call, onlineUids }) =>
       aria-label={isVideo ? 'Video call' : 'Audio call'}
       data-call-video={hasFullscreenVideo ? 'true' : undefined}
       onClick={() => {
+        if (remoteAudioRef.current && remoteAudioRef.current.paused && call.remoteStream) {
+          void remoteAudioRef.current.play().catch(() => {});
+        }
         if (hasFullscreenVideo) {
           setControlsHidden((v) => !v);
         }

@@ -101,8 +101,16 @@ function parseHashRoute(defaultLang: string): RouteState {
     const rest = hash.slice('#article/'.length);
     const slashIdx = rest.indexOf('/');
     if (slashIdx > 0) {
-      const lang = decodeURIComponent(rest.slice(0, slashIdx)) || defaultLang;
-      const title = decodeURIComponent(rest.slice(slashIdx + 1));
+      let rawLang = defaultLang;
+      let rawTitle = '';
+      try {
+        rawLang = decodeURIComponent(rest.slice(0, slashIdx)) || defaultLang;
+        rawTitle = decodeURIComponent(rest.slice(slashIdx + 1));
+      } catch {
+        return { tab: 'discover', articleTitle: null, articleLang: defaultLang };
+      }
+      const lang = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$/i.test(rawLang) ? rawLang.toLowerCase() : defaultLang;
+      const title = rawTitle.trim();
       if (title) {
         return { tab: 'article', articleTitle: title, articleLang: lang };
       }

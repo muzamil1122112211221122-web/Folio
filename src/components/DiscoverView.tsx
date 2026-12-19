@@ -638,9 +638,14 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                   const linkMatch = item.html.match(
                     /href="(?:https?:\/\/[^/]+\/wiki\/|\/wiki\/|\.\/)([^"#?]+)"/
                   );
-                  const linkedTitle = linkMatch
-                    ? cleanWikiText(decodeURIComponent(linkMatch[1]))
-                    : null;
+                  let linkedTitle: string | null = null;
+                  if (linkMatch) {
+                    try {
+                      linkedTitle = cleanWikiText(decodeURIComponent(linkMatch[1]));
+                    } catch {
+                      linkedTitle = cleanWikiText(linkMatch[1]);
+                    }
+                  }
                   return (
                     <DidYouKnowCard
                       key={idx}

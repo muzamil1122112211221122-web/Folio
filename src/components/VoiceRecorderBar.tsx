@@ -184,8 +184,23 @@ export const VoiceRecorderBar: React.FC<VoiceRecorderBarProps> = ({ onCancel, on
 
       if (sendOnStopRef.current) {
         if (mountedRef.current) setSubmitting(true);
-        await onSendRef.current(payload);
-        return;
+        try {
+          await onSendRef.current(payload);
+          return;
+        } catch {
+          if (mountedRef.current) {
+            setSubmitting(false);
+            const objUrl = URL.createObjectURL(blob);
+            if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+            previewUrlRef.current = objUrl;
+            setPreviewUrl(objUrl);
+            setPreviewPayload(payload);
+            setElapsedSec(durationSec);
+            setErrorMsg('Could not send voice note. Try again.');
+            setPhase('preview');
+          }
+          return;
+        }
       }
 
       if (mountedRef.current) {
@@ -283,6 +298,12 @@ export const VoiceRecorderBar: React.FC<VoiceRecorderBarProps> = ({ onCancel, on
         recorder.onstop = () => {
           if (sessionIdRef.current !== currentSession) return;
           void finalizeRecording();
+        };
+        recorder.onerror = () => {
+          if (sessionIdRef.current !== currentSession || !mountedRef.current) return;
+          stopTracksAndMeter();
+          setErrorMsg('Voice recording interrupted. Please try again.');
+          setPhase('error');
         };
 
         // Live microphone level metering
@@ -388,7 +409,15 @@ export const VoiceRecorderBar: React.FC<VoiceRecorderBarProps> = ({ onCancel, on
     }
     if (phase === 'preview' && previewPayload) {
       setSubmitting(true);
-      await onSendRef.current(previewPayload);
+      try {
+        await onSendRef.current(previewPayload);
+      } catch {
+        if (mountedRef.current) {
+          setErrorMsg('Could not send voice note. Try again.');
+        }
+      } finally {
+        if (mountedRef.current) setSubmitting(false);
+      }
     }
   };
 

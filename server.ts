@@ -190,6 +190,42 @@ async function fetchFromGiphy(
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+
+  const giphyRateBuckets = new Map<string, { count: number; resetAt: number }>();
+  const GIPHY_WINDOW_MS = 60_000;
+  const GIPHY_MAX_REQ = 60;
+  app.use('/api/giphy', (req, res, next) => {
+    const now = Date.now();
+    const key = req.ip || 'unknown';
+    const entry = giphyRateBuckets.get(key);
+    if (!entry || now >= entry.resetAt) {
+      if (giphyRateBuckets.size > 500) {
+        for (const [k, v] of giphyRateBuckets) {
+          if (now >= v.resetAt) giphyRateBuckets.delete(k);
+        }
+      }
+      giphyRateBuckets.set(key, { count: 1, resetAt: now + GIPHY_WINDOW_MS });
+      next();
+      return;
+    }
+    if (entry.count >= GIPHY_MAX_REQ) {
+      res.status(429).json({
+        configured: true,
+        error: 'Too many GIF requests. Please wait a moment.',
+        items: [],
+        totalCount: 0,
+        hasMore: false,
+      });
+      return;
+    }
+    entry.count += 1;
+    next();
+  });
 
   app.get('/api/giphy/trending', async (req, res) => {
     const params = parseGiphyParams(req.query);
@@ -231,7 +267,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Folio server listening on http://0.0.0.0:${PORT}`);
+    console.log(`Blinga Pages server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

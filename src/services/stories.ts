@@ -960,7 +960,7 @@ export function subscribeStories(
     if (!sharedChannel || !sharedSubscribed) {
       void getOrCreateStoryChannel();
     }
-  }, 8_000);
+  }, 25_000);
 
   subscriberCount += 1;
   void getOrCreateStoryChannel().then((ch) => {

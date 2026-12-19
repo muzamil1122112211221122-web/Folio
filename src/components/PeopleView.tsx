@@ -307,12 +307,13 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
       } else {
         await followUserDirect(profile, target);
       }
-    } catch {
+    } catch (err) {
       setFollowOverrideMap((prev) => {
         const next = { ...prev };
         delete next[target.uid];
         return next;
       });
+      setFeedback(err instanceof Error ? err.message : 'Could not update follow status.');
     } finally {
       setFollowBusyUids((prev) => {
         const next = new Set(prev);

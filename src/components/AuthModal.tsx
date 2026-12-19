@@ -40,6 +40,8 @@ import type { UserProfile } from '../types/social';
 import { DraggableSegmentedControl } from './DraggableSegmentedControl';
 import { UserAvatar } from './UserAvatar';
 import { BrandLogo } from './BrandLogo';
+import { useLiquidHoldPhysics } from '../hooks/useLiquidHoldPhysics';
+import { playPaperClick } from '../utils/sound';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -126,6 +128,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [needsSqlSetup, setNeedsSqlSetup] = useState(missingSchema);
   const [sqlCopied, setSqlCopied] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const backHold = useLiquidHoldPhysics({
+    baseScaleX: 1.06,
+    baseScaleY: 1.06,
+    maxStretchX: 0.28,
+    maxStretchY: 0.22,
+    holdDelayMs: 90,
+    capturePointer: true,
+    liftShadow: true,
+  });
 
   useEffect(() => {
     setNeedsSqlSetup(missingSchema);
@@ -398,13 +409,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       onClick={requiredGate ? undefined : onClose}
     >
       {requiredGate && (
-        <div className="mb-6 w-full max-w-md flex items-center justify-between gap-4">
+        <div className="relative z-10 mb-7 w-full max-w-md flex items-center justify-between gap-4">
           {onBack && !authUser ? (
             <button
               type="button"
-              onClick={onBack}
+              style={backHold.style}
+              {...backHold.handlers}
+              onClick={(e) => {
+                if (backHold.shouldSuppressClick()) {
+                  e.preventDefault();
+                  return;
+                }
+                playPaperClick(soundEnabled);
+                onBack();
+              }}
               aria-label="Back to welcome page"
-              className="folio-glass-button inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:text-black dark:hover:text-white active:scale-95 transition-transform cursor-pointer"
+              className="folio-glass-button touch-none select-none inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:text-black dark:hover:text-white cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Back</span>
@@ -423,7 +443,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       )}
 
       <div
-        className="folio-glass w-full max-w-md rounded-3xl p-6 sm:p-7 space-y-5 relative shadow-2xl"
+        className={`folio-glass w-full max-w-md rounded-3xl p-6 sm:p-7 space-y-5 relative ${
+          requiredGate ? '' : 'shadow-2xl'
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
         {!requiredGate && (
@@ -631,7 +653,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </span>
                 </div>
                 <div className="relative">
-                  <AtSign className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <AtSign className="w-4 h-4 text-black dark:text-white absolute left-3.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
                   <input
                     type="text"
                     required
@@ -642,7 +664,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     className="folio-glass-subtle w-full rounded-full pl-9 pr-10 py-2.5 text-sm text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
                   />
                   {checkingHandle && (
-                    <Loader2 className="w-4 h-4 animate-spin text-neutral-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                    <Loader2 className="w-4 h-4 animate-spin text-black/60 dark:text-white/60 absolute right-3.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
                   )}
                 </div>
                 {handleInput && (
@@ -775,7 +797,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     @handle
                   </label>
                   <div className="relative">
-                    <AtSign className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <AtSign className="w-4 h-4 text-black dark:text-white absolute left-3.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
                     <input
                       type="text"
                       required
@@ -794,7 +816,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     Password
                   </label>
                   <div className="relative">
-                    <Lock className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <Lock className="w-4 h-4 text-black dark:text-white absolute left-3.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
                     <input
                       type={showPassword ? 'text' : 'password'}
                       required
@@ -809,7 +831,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       type="button"
                       onClick={() => setShowPassword((v) => !v)}
                       aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-black dark:hover:text-white"
+                      className="absolute right-3.5 top-1/2 -translate-y-1/2 z-10 text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
                     >
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
@@ -843,7 +865,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     </span>
                   </div>
                   <div className="relative">
-                    <AtSign className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <AtSign className="w-4 h-4 text-black dark:text-white absolute left-3.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
                     <input
                       type="text"
                       required
@@ -855,7 +877,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       className="folio-glass-subtle w-full rounded-full pl-9 pr-10 py-2.5 text-sm text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
                     />
                     {checkingHandle && (
-                      <Loader2 className="w-4 h-4 animate-spin text-neutral-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                      <Loader2 className="w-4 h-4 animate-spin text-black/60 dark:text-white/60 absolute right-3.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
                     )}
                   </div>
                   <p className="mt-1 text-[11px] text-neutral-500 dark:text-neutral-400">
@@ -902,7 +924,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     Password
                   </label>
                   <div className="relative">
-                    <Lock className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <Lock className="w-4 h-4 text-black dark:text-white absolute left-3.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
                     <input
                       type={showPassword ? 'text' : 'password'}
                       required
@@ -917,7 +939,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       type="button"
                       onClick={() => setShowPassword((v) => !v)}
                       aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-black dark:hover:text-white"
+                      className="absolute right-3.5 top-1/2 -translate-y-1/2 z-10 text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
                     >
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>

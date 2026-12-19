@@ -18,18 +18,67 @@ interface ParseResult {
   sections: WikiSection[];
 }
 
-function normalizeImageUrl(src: string | null): string | null {
+function isValidWikiLang(lang: string): boolean {
+  return /^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$/i.test(lang);
+}
+
+function normalizeImageUrl(src: string | null, lang = 'en'): string | null {
   if (!src) return null;
-  if (src.startsWith('//')) return `https:${src}`;
-  if (src.startsWith('/')) return `https://en.wikipedia.org${src}`;
-  return src;
+  const trimmed = src.trim();
+  const safeLang = isValidWikiLang(lang) ? lang : 'en';
+  if (trimmed.startsWith('//')) return `https:${trimmed}`;
+  if (trimmed.startsWith('/')) return `https://${safeLang}.wikipedia.org${trimmed}`;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function isSafeHttpUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const candidate = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function isWikipediaArticleUrl(href: string): boolean {
+  const trimmed = href.trim();
+  if (trimmed.startsWith('/wiki/')) return true;
+  try {
+    const parsed = new URL(trimmed.startsWith('//') ? `https:${trimmed}` : trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    return (
+      parsed.hostname.toLowerCase().endsWith('.wikipedia.org') &&
+      parsed.pathname.startsWith('/wiki/')
+    );
+  } catch {
+    return false;
+  }
 }
 
 function extractWikiTitleFromHref(href: string): string | null {
   // Matches /wiki/Article_Name or https://en.wikipedia.org/wiki/Article_Name
   const match = href.match(/\/wiki\/([^#?]+)/);
   if (!match) return null;
-  const raw = decodeURIComponent(match[1]);
+  let raw = '';
+  try {
+    raw = decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
   // Filter out special MediaWiki namespaces
   const ignoredPrefixes = [
     'File:',
@@ -90,7 +139,7 @@ export function parseWikiHtml(
     const captionEl = infoboxEl.querySelector('caption, th.infobox-above');
     const title = captionEl?.textContent?.replace(/\s+/g, ' ').trim();
     const imgEl = infoboxEl.querySelector('td.infobox-image img, img');
-    const imgSrc = normalizeImageUrl(imgEl?.getAttribute('src') || null);
+    const imgSrc = normalizeImageUrl(imgEl?.getAttribute('src') || null, lang);
     const imgCaption = infoboxEl
       .querySelector('.infobox-caption')
       ?.textContent?.replace(/\s+/g, ' ')
@@ -150,6 +199,21 @@ export function parseWikiHtml(
     'style',
     'noscript',
     'iframe',
+    'object',
+    'embed',
+    'form',
+    'input',
+    'button',
+    'select',
+    'textarea',
+    'meta',
+    'link',
+    'base',
+    'svg',
+    'math',
+    'foreignObject',
+    'animate',
+    'set',
     'table.infobox',
     '.mw-editsection',
     '.ambox',
@@ -217,7 +281,7 @@ export function parseWikiHtml(
 
   root.querySelectorAll('img').forEach((img) => {
     const rawSrc = img.getAttribute('src');
-    const normalized = normalizeImageUrl(rawSrc);
+    const normalized = normalizeImageUrl(rawSrc, lang);
     if (!normalized || normalized.includes('Red_pog') || normalized.includes('Symbol_') || Number(img.getAttribute('width')) < 24) {
       // Remove tiny UI icons
       const parentFigure = img.closest('figure');
@@ -265,19 +329,28 @@ export function parseWikiHtml(
     }
 
     // Internal Wikipedia article link
-    if (href.startsWith('/wiki/') || href.includes('.wikipedia.org/wiki/')) {
+    if (isWikipediaArticleUrl(href)) {
       const wikiTitle = extractWikiTitleFromHref(href);
       if (wikiTitle) {
         a.setAttribute('data-wiki-title', wikiTitle);
-        a.setAttribute('href', `#article/${encodeURIComponent(lang)}/${encodeURIComponent(wikiTitle)}`);
+        const safeLang = isValidWikiLang(lang) ? lang : 'en';
+        a.setAttribute('href', `#article/${encodeURIComponent(safeLang)}/${encodeURIComponent(wikiTitle)}`);
         return;
       }
       // File or special link: point to Wikipedia directly
-      const fullHref = href.startsWith('/') ? `https://${lang}.wikipedia.org${href}` : href;
-      a.setAttribute('href', fullHref);
-      a.setAttribute('target', '_blank');
-      a.setAttribute('rel', 'noopener noreferrer');
-      a.classList.add('folio-ext-link');
+      const safeLang = isValidWikiLang(lang) ? lang : 'en';
+      const candidate = href.trim().startsWith('/')
+        ? `https://${safeLang}.wikipedia.org${href.trim()}`
+        : href.trim();
+      const safeFullHref = isSafeHttpUrl(candidate);
+      if (safeFullHref) {
+        a.setAttribute('href', safeFullHref);
+        a.setAttribute('target', '_blank');
+        a.setAttribute('rel', 'noopener noreferrer');
+        a.classList.add('folio-ext-link');
+        return;
+      }
+      a.replaceWith(doc.createTextNode(a.textContent || ''));
       return;
     }
 
@@ -287,9 +360,9 @@ export function parseWikiHtml(
     }
 
     // External link
-    if (href.startsWith('http') || href.startsWith('//')) {
-      const fullHref = href.startsWith('//') ? `https:${href}` : href;
-      a.setAttribute('href', fullHref);
+    const safeExtHref = isSafeHttpUrl(href);
+    if (safeExtHref) {
+      a.setAttribute('href', safeExtHref);
       a.setAttribute('target', '_blank');
       a.setAttribute('rel', 'noopener noreferrer');
       a.classList.add('folio-ext-link');
@@ -312,10 +385,24 @@ export function parseWikiHtml(
   });
 
   root.querySelectorAll('*').forEach((el) => {
-    // Strip inline event handlers and noisy inline styles
+    // Strip inline event handlers, dangerous URI attributes, and noisy inline styles
     Array.from(el.attributes).forEach((attr) => {
-      if (attr.name.startsWith('on') || attr.name === 'style') {
+      const lower = attr.name.toLowerCase();
+      if (
+        lower.startsWith('on') ||
+        lower === 'style' ||
+        lower === 'srcdoc' ||
+        lower === 'formaction' ||
+        lower === 'xlink:href' ||
+        lower === 'action' ||
+        lower === 'background'
+      ) {
         el.removeAttribute(attr.name);
+      } else if (lower === 'href' || lower === 'src') {
+        const val = attr.value.trim();
+        if (val && !val.startsWith('#') && !isSafeHttpUrl(val)) {
+          el.removeAttribute(attr.name);
+        }
       }
     });
   });

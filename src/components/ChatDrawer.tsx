@@ -1269,6 +1269,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
         delete next[target.uid];
         return next;
       });
+      showToast('Could not update follow status.');
     } finally {
       setFollowBusyUids((prev) => {
         const next = new Set(prev);
@@ -2105,8 +2106,10 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
 
   const handleCopyMessage = async (msg: ChatMessage) => {
     const media = parseMediaMessageText(msg.text);
+    const voice = parseVoiceMessageText(msg.text);
+    const gif = parseGifMessageText(msg.text);
     const { body } = stripReplyPrefix(msg.text);
-    const cleanText = media ? media.caption : body;
+    const cleanText = media ? media.caption : voice || gif ? '' : body;
     const content = [msg.articleTitle, cleanText].filter(Boolean).join('\n');
     setActiveReactionTarget(null);
     if (!content) return;
@@ -2253,10 +2256,11 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                 thumbnail: msg.articleThumbnail,
               }
             : undefined;
+        const { body: forwardBody } = stripReplyPrefix(msg.text || '');
         await sendChatMessage({
           me: profile,
           peer,
-          text: msg.text || '',
+          text: forwardBody,
           article: articlePayload,
         });
       }
@@ -4057,7 +4061,6 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                   ref={videoInputRef}
                   type="file"
                   accept="video/*"
-                  multiple
                   className="hidden"
                   onChange={(e) => void handleMediaFilePicked(e, 'video')}
                 />

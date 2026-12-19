@@ -66,9 +66,12 @@ const STORE_NAME = 'media';
 const MEMORY_CACHE = new Map<string, StoredChatMedia>();
 const activeMediaChannels = new Map<string, ReturnType<typeof supabase.channel>>();
 
+let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
+
 function openMediaDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-  return new Promise((resolve) => {
+  if (cachedDbPromise) return cachedDbPromise;
+  cachedDbPromise = new Promise((resolve) => {
     try {
       const req = indexedDB.open(DB_NAME, 1);
       req.onupgradeneeded = () => {
@@ -77,12 +80,27 @@ function openMediaDb(): Promise<IDBDatabase | null> {
           db.createObjectStore(STORE_NAME, { keyPath: 'id' });
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => {
+          db.close();
+          cachedDbPromise = null;
+        };
+        db.onclose = () => {
+          cachedDbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        cachedDbPromise = null;
+        resolve(null);
+      };
     } catch {
+      cachedDbPromise = null;
       resolve(null);
     }
   });
+  return cachedDbPromise;
 }
 
 export async function saveChatMediaLocal(item: StoredChatMedia): Promise<void> {
@@ -225,7 +243,10 @@ function compressImageDataUrl(file: File): Promise<string> {
           return;
         }
         ctx.drawImage(img, 0, 0, w, h);
-        const out = canvas.toDataURL('image/jpeg', 0.78);
+        const keepPng = file.type === 'image/png';
+        const out = keepPng
+          ? canvas.toDataURL('image/png')
+          : canvas.toDataURL('image/jpeg', 0.78);
         URL.revokeObjectURL(objectUrl);
         resolve(out);
       } catch {
@@ -251,8 +272,8 @@ export async function prepareMediaAttachment(
   if (expectedKind === 'video' && !file.type.startsWith('video/')) {
     throw new Error('Please choose a valid video file.');
   }
-  if (expectedKind === 'video' && file.size > 25 * 1024 * 1024) {
-    throw new Error('Video must be under 25 MB.');
+  if (expectedKind === 'video' && file.size > 15 * 1024 * 1024) {
+    throw new Error('Video must be under 15 MB for smooth playback.');
   }
 
   const id = `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -652,10 +673,17 @@ export function parseVoiceMessageText(text: string): ParsedVoiceMessage | null {
   const durationSec = Math.max(1, Number.parseInt(match[2], 10) || 1);
   const peaks = decodePeaksToken(match[3]);
   const rawUrl = match[4]?.trim() || '';
-  const safeRemoteUrl =
-    rawUrl && (rawUrl.startsWith('https://') || rawUrl.startsWith('http://'))
-      ? rawUrl
-      : undefined;
+  let safeRemoteUrl: string | undefined;
+  if (rawUrl) {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        safeRemoteUrl = parsed.toString();
+      }
+    } catch {
+      safeRemoteUrl = undefined;
+    }
+  }
   return {
     mediaId: match[1],
     durationSec,
@@ -888,10 +916,22 @@ export function parseMediaMessageList(text: string): ParsedChatMediaBundle | nul
   while (idx < lines.length) {
     const match = lines[idx].trim().match(MEDIA_LINE_RE);
     if (!match) break;
+    const rawRemote = match[3] || '';
+    let safeRemote: string | undefined;
+    if (rawRemote) {
+      try {
+        const parsed = new URL(rawRemote);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          safeRemote = parsed.toString();
+        }
+      } catch {
+        safeRemote = undefined;
+      }
+    }
     items.push({
       kind: match[1] as ChatMediaKind,
       mediaId: match[2],
-      remoteUrl: match[3] || undefined,
+      remoteUrl: safeRemote,
     });
     idx += 1;
   }

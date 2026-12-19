@@ -101,9 +101,14 @@ export function useKeyboardOpen(): boolean {
       }
     };
 
+    let orientationTimer: number | null = null;
     const handleOrientationChange = () => {
       viewportShrunkRef.current = false;
-      window.setTimeout(() => {
+      if (orientationTimer !== null) {
+        window.clearTimeout(orientationTimer);
+      }
+      orientationTimer = window.setTimeout(() => {
+        orientationTimer = null;
         baselineHeightRef.current = Math.max(window.innerHeight, getHeight());
         if (!isEditableTarget(document.activeElement)) {
           setKeyboardOpen(false);
@@ -119,6 +124,9 @@ export function useKeyboardOpen(): boolean {
 
     return () => {
       clearBlurTimer();
+      if (orientationTimer !== null) {
+        window.clearTimeout(orientationTimer);
+      }
       document.removeEventListener('focusin', handleFocusIn, true);
       document.removeEventListener('focusout', handleFocusOut, true);
       window.visualViewport?.removeEventListener('resize', handleViewportResize);

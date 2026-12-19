@@ -157,6 +157,9 @@ export const VoiceMessageBubble: React.FC<VoiceMessageBubbleProps> = ({
       if (!active) return;
       if (!resolved && !remoteUrl) {
         setLoadingSrc(false);
+        setErrorMsg('Audio unavailable');
+      } else if (!resolved && remoteUrl) {
+        setLoadingSrc(false);
       }
     };
     void run();
@@ -354,6 +357,18 @@ export const VoiceMessageBubble: React.FC<VoiceMessageBubbleProps> = ({
           aria-valuenow={Math.round(currentTime)}
           tabIndex={0}
           onClick={handleScrub}
+          onKeyDown={(e) => {
+            const el = audioRef.current;
+            if (!el || actualDuration <= 0) return;
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+              e.preventDefault();
+              e.stopPropagation();
+              const delta = e.key === 'ArrowRight' ? 5 : -5;
+              const next = Math.max(0, Math.min(actualDuration, el.currentTime + delta));
+              el.currentTime = next;
+              setCurrentTime(next);
+            }
+          }}
           className="h-6 flex items-center gap-[2px] cursor-pointer"
         >
           {bars.map((amp, idx) => {

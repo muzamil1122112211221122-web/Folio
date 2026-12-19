@@ -373,9 +373,42 @@ create policy "chat_media_upload_authenticated"
   to authenticated
   with check (
     bucket_id = 'chat-media' and (
-      (storage.foldername(name))[1] not in ('avatars', 'profile-meta', 'reader-profiles', 'stories')
-      or ((storage.foldername(name))[1] in ('avatars', 'reader-profiles', 'stories') and (storage.foldername(name))[2] = auth.uid()::text)
+      ((storage.foldername(name))[1] in ('avatars', 'reader-profiles', 'stories') and (storage.foldername(name))[2] = auth.uid()::text)
       or ((storage.foldername(name))[1] = 'profile-meta' and name = 'profile-meta/' || auth.uid()::text || '.json')
+      or ((storage.foldername(name))[1] = 'last-active' and name = 'last-active/' || auth.uid()::text || '.json')
+      or (
+        (storage.foldername(name))[1] = 'handle-login' and exists (
+          select 1 from public.profiles p
+          where p.uid = auth.uid() and name = 'handle-login/' || p.handle || '.json'
+        )
+      )
+      or (
+        (storage.foldername(name))[1] = 'chat-read'
+        and name = 'chat-read/' || (storage.foldername(name))[2] || '/' || auth.uid()::text || '.json'
+        and exists (
+          select 1 from public.chats c
+          where c.chat_id = (storage.foldername(name))[2]
+            and (c.uid_a = auth.uid() or c.uid_b = auth.uid())
+        )
+      )
+      or (
+        (storage.foldername(name))[1] = 'chat-deletes'
+        and (
+          (storage.foldername(name))[3] = 'me_' || auth.uid()::text
+          or (storage.foldername(name))[3] = 'everyone'
+        )
+        and exists (
+          select 1 from public.chats c
+          where c.chat_id = (storage.foldername(name))[2]
+            and (c.uid_a = auth.uid() or c.uid_b = auth.uid())
+        )
+      )
+      or exists (
+        select 1 from public.chats c
+        where c.chat_id = (storage.foldername(name))[1]
+          and (c.uid_a = auth.uid() or c.uid_b = auth.uid())
+      )
+      or ((storage.foldername(name))[1] in ('stories-feed', 'stories-deleted', 'stories-activity'))
     )
   );
 
@@ -385,16 +418,48 @@ create policy "chat_media_update_authenticated"
   to authenticated
   using (
     bucket_id = 'chat-media' and (
-      (storage.foldername(name))[1] not in ('avatars', 'profile-meta', 'reader-profiles', 'stories')
+      owner = auth.uid()
       or ((storage.foldername(name))[1] in ('avatars', 'reader-profiles', 'stories') and (storage.foldername(name))[2] = auth.uid()::text)
       or ((storage.foldername(name))[1] = 'profile-meta' and name = 'profile-meta/' || auth.uid()::text || '.json')
+      or ((storage.foldername(name))[1] = 'last-active' and name = 'last-active/' || auth.uid()::text || '.json')
+      or (
+        (storage.foldername(name))[1] = 'handle-login' and exists (
+          select 1 from public.profiles p
+          where p.uid = auth.uid() and name = 'handle-login/' || p.handle || '.json'
+        )
+      )
+      or (
+        (storage.foldername(name))[1] = 'chat-read'
+        and name = 'chat-read/' || (storage.foldername(name))[2] || '/' || auth.uid()::text || '.json'
+      )
     )
   )
   with check (
     bucket_id = 'chat-media' and (
-      (storage.foldername(name))[1] not in ('avatars', 'profile-meta', 'reader-profiles', 'stories')
-      or ((storage.foldername(name))[1] in ('avatars', 'reader-profiles', 'stories') and (storage.foldername(name))[2] = auth.uid()::text)
+      ((storage.foldername(name))[1] in ('avatars', 'reader-profiles', 'stories') and (storage.foldername(name))[2] = auth.uid()::text)
       or ((storage.foldername(name))[1] = 'profile-meta' and name = 'profile-meta/' || auth.uid()::text || '.json')
+      or ((storage.foldername(name))[1] = 'last-active' and name = 'last-active/' || auth.uid()::text || '.json')
+      or (
+        (storage.foldername(name))[1] = 'handle-login' and exists (
+          select 1 from public.profiles p
+          where p.uid = auth.uid() and name = 'handle-login/' || p.handle || '.json'
+        )
+      )
+      or (
+        (storage.foldername(name))[1] = 'chat-read'
+        and name = 'chat-read/' || (storage.foldername(name))[2] || '/' || auth.uid()::text || '.json'
+        and exists (
+          select 1 from public.chats c
+          where c.chat_id = (storage.foldername(name))[2]
+            and (c.uid_a = auth.uid() or c.uid_b = auth.uid())
+        )
+      )
+      or exists (
+        select 1 from public.chats c
+        where c.chat_id = (storage.foldername(name))[1]
+          and (c.uid_a = auth.uid() or c.uid_b = auth.uid())
+      )
+      or (owner = auth.uid() and (storage.foldername(name))[1] in ('stories-feed', 'stories-deleted', 'stories-activity'))
     )
   );
 
@@ -407,6 +472,7 @@ create policy "chat_media_delete_authenticated"
       owner = auth.uid()
       or ((storage.foldername(name))[1] in ('avatars', 'reader-profiles', 'stories') and (storage.foldername(name))[2] = auth.uid()::text)
       or ((storage.foldername(name))[1] = 'profile-meta' and name = 'profile-meta/' || auth.uid()::text || '.json')
+      or ((storage.foldername(name))[1] = 'last-active' and name = 'last-active/' || auth.uid()::text || '.json')
     )
   );
 
@@ -506,6 +572,13 @@ create policy "message_deletions_insert_participant"
       select 1 from public.chats c
       where c.chat_id = message_deletions.chat_id
         and (c.uid_a = auth.uid() or c.uid_b = auth.uid())
+    ) and (
+      scope = 'me' or exists (
+        select 1 from public.messages m
+        where m.id::text = message_deletions.message_id
+          and m.chat_id = message_deletions.chat_id
+          and m.sender_uid = auth.uid()
+      )
     )
   );
 

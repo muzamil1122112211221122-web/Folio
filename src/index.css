@@ -64,25 +64,62 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* WebKit & Android WebView Compatible GPU Frosted Glass System */
+/* WebKit / WKWebView / Android WebView Compatible Frosted Glass System */
+/* Static WebKit-first backdrop-blur utilities (avoids Tailwind v4 empty var() chains that older WebViews drop) */
+@layer utilities {
+  .backdrop-blur-\[2px\] {
+    -webkit-backdrop-filter: blur(2px);
+    backdrop-filter: blur(2px);
+  }
+  .backdrop-blur-sm {
+    -webkit-backdrop-filter: blur(4px);
+    backdrop-filter: blur(4px);
+  }
+  .backdrop-blur {
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+  }
+  .backdrop-blur-md {
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+  }
+  .backdrop-blur-lg {
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+  }
+  .backdrop-blur-xl {
+    -webkit-backdrop-filter: blur(24px);
+    backdrop-filter: blur(24px);
+  }
+  .backdrop-blur-2xl {
+    -webkit-backdrop-filter: blur(40px);
+    backdrop-filter: blur(40px);
+  }
+  .backdrop-blur-3xl {
+    -webkit-backdrop-filter: blur(64px);
+    backdrop-filter: blur(64px);
+  }
+}
+
 .folio-glass {
-  background-color: rgba(245, 246, 249, 0.6);
-  -webkit-backdrop-filter: blur(20px) saturate(195%);
-  backdrop-filter: blur(20px) saturate(195%);
+  background-color: rgba(245, 246, 249, 0.62);
+  background-clip: padding-box;
+  -webkit-backdrop-filter: blur(22px) saturate(190%);
+  backdrop-filter: blur(22px) saturate(190%);
   border: 1px solid rgba(255, 255, 255, 0.82);
   box-shadow:
     inset 0 1.5px 1px rgba(255, 255, 255, 0.95),
     0 0 0 1px rgba(0, 0, 0, 0.06),
     0 10px 30px -8px rgba(0, 0, 0, 0.09);
-  isolation: isolate;
-  -webkit-transform: translateZ(0);
-  transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
 }
 
 .dark .folio-glass {
-  background-color: rgba(24, 24, 27, 0.62);
-  -webkit-backdrop-filter: blur(20px) saturate(195%);
-  backdrop-filter: blur(20px) saturate(195%);
+  background-color: rgba(24, 24, 27, 0.64);
+  background-clip: padding-box;
+  -webkit-backdrop-filter: blur(22px) saturate(190%);
+  backdrop-filter: blur(22px) saturate(190%);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.12),
@@ -92,6 +129,7 @@
 
 .folio-glass-pill {
   background-color: rgba(255, 255, 255, 0.68);
+  background-clip: padding-box;
   -webkit-backdrop-filter: blur(16px) saturate(185%);
   backdrop-filter: blur(16px) saturate(185%);
   border: 1px solid rgba(255, 255, 255, 0.85);
@@ -99,12 +137,13 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.95),
     0 0 0 1px rgba(0, 0, 0, 0.06),
     0 4px 12px -2px rgba(0, 0, 0, 0.06);
-  -webkit-transform: translateZ(0);
-  transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
 }
 
 .dark .folio-glass-pill {
   background-color: rgba(42, 42, 46, 0.66);
+  background-clip: padding-box;
   -webkit-backdrop-filter: blur(16px) saturate(185%);
   backdrop-filter: blur(16px) saturate(185%);
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -114,65 +153,62 @@
 }
 
 .folio-glass-button {
-  background-color: rgba(238, 240, 246, 0.44);
-  -webkit-backdrop-filter: blur(20px) saturate(195%);
-  backdrop-filter: blur(20px) saturate(195%);
+  background-color: rgba(238, 240, 246, 0.48);
+  background-clip: padding-box;
+  -webkit-backdrop-filter: blur(20px) saturate(190%);
+  backdrop-filter: blur(20px) saturate(190%);
   border: 1px solid rgba(255, 255, 255, 0.85);
   box-shadow:
     inset 0 1.5px 1px rgba(255, 255, 255, 0.92),
     0 0 0 1px rgba(0, 0, 0, 0.06),
     0 6px 18px -4px rgba(0, 0, 0, 0.08);
-  isolation: isolate;
-  -webkit-transform: translateZ(0);
-  transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
 }
 
 .dark .folio-glass-button {
-  background-color: rgba(42, 42, 46, 0.46);
-  -webkit-backdrop-filter: blur(20px) saturate(195%);
-  backdrop-filter: blur(20px) saturate(195%);
+  background-color: rgba(42, 42, 46, 0.5);
+  background-clip: padding-box;
+  -webkit-backdrop-filter: blur(20px) saturate(190%);
+  backdrop-filter: blur(20px) saturate(190%);
   border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.14),
     0 0 0 1px rgba(0, 0, 0, 0.3),
     0 8px 22px -4px rgba(0, 0, 0, 0.45);
-  isolation: isolate;
-  -webkit-transform: translateZ(0);
-  transform: translateZ(0);
 }
 
 .folio-glass-yellow {
-  background-color: rgba(254, 224, 71, 0.44);
-  -webkit-backdrop-filter: blur(20px) saturate(195%);
-  backdrop-filter: blur(20px) saturate(195%);
+  background-color: rgba(254, 224, 71, 0.46);
+  background-clip: padding-box;
+  -webkit-backdrop-filter: blur(20px) saturate(190%);
+  backdrop-filter: blur(20px) saturate(190%);
   border: 1px solid rgba(255, 248, 196, 0.85);
   box-shadow:
     inset 0 1.5px 1px rgba(255, 255, 255, 0.85),
     0 0 0 1px rgba(202, 138, 4, 0.14),
     0 6px 18px -4px rgba(180, 120, 10, 0.14);
   color: #1A1604;
-  isolation: isolate;
-  -webkit-transform: translateZ(0);
-  transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
 }
 
 .dark .folio-glass-yellow {
-  background-color: rgba(250, 204, 21, 0.24);
-  -webkit-backdrop-filter: blur(20px) saturate(195%);
-  backdrop-filter: blur(20px) saturate(195%);
+  background-color: rgba(250, 204, 21, 0.26);
+  background-clip: padding-box;
+  -webkit-backdrop-filter: blur(20px) saturate(190%);
+  backdrop-filter: blur(20px) saturate(190%);
   border: 1px solid rgba(254, 240, 138, 0.3);
   box-shadow:
     inset 0 1px 0 rgba(254, 249, 195, 0.22),
     0 0 0 1px rgba(234, 179, 8, 0.16),
     0 8px 22px -4px rgba(0, 0, 0, 0.45);
   color: #FEF9C3;
-  isolation: isolate;
-  -webkit-transform: translateZ(0);
-  transform: translateZ(0);
 }
 
 .folio-glass-dark {
-  background-color: #000000;
+  background-color: rgba(0, 0, 0, 0.92);
+  background-clip: padding-box;
   -webkit-backdrop-filter: blur(20px) saturate(185%);
   backdrop-filter: blur(20px) saturate(185%);
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -181,13 +217,13 @@
     0 0 0 1px rgba(0, 0, 0, 0.6),
     0 10px 26px -6px rgba(0, 0, 0, 0.48);
   color: #FFFFFF;
-  isolation: isolate;
-  -webkit-transform: translateZ(0);
-  transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
 }
 
 .dark .folio-glass-dark {
-  background-color: #000000;
+  background-color: rgba(0, 0, 0, 0.94);
+  background-clip: padding-box;
   -webkit-backdrop-filter: blur(20px) saturate(185%);
   backdrop-filter: blur(20px) saturate(185%);
   border: 1px solid rgba(255, 255, 255, 0.22);
@@ -196,9 +232,6 @@
     0 0 0 1px rgba(0, 0, 0, 0.75),
     0 12px 28px -6px rgba(0, 0, 0, 0.7);
   color: #FFFFFF;
-  isolation: isolate;
-  -webkit-transform: translateZ(0);
-  transform: translateZ(0);
 }
 
 .folio-glass-yellow-fill {
@@ -272,10 +305,10 @@
     rgba(255, 255, 255, 0.64) 76%,
     rgba(255, 255, 255, 0.24) 100%
   );
-  -webkit-backdrop-filter: blur(20px) saturate(195%);
-  backdrop-filter: blur(20px) saturate(195%);
-  -webkit-transform: translateZ(0);
-  transform: translateZ(0);
+  -webkit-backdrop-filter: blur(20px) saturate(190%);
+  backdrop-filter: blur(20px) saturate(190%);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
 }
 
 .dark .folio-glass-bar {
@@ -285,8 +318,8 @@
     rgba(11, 11, 11, 0.66) 76%,
     rgba(11, 11, 11, 0.24) 100%
   );
-  -webkit-backdrop-filter: blur(20px) saturate(195%);
-  backdrop-filter: blur(20px) saturate(195%);
+  -webkit-backdrop-filter: blur(20px) saturate(190%);
+  backdrop-filter: blur(20px) saturate(190%);
 }
 
 .folio-header-fade {
@@ -308,7 +341,8 @@
 }
 
 .folio-glass-subtle {
-  background-color: rgba(244, 244, 247, 0.62);
+  background-color: rgba(244, 244, 247, 0.64);
+  background-clip: padding-box;
   -webkit-backdrop-filter: blur(16px) saturate(175%);
   backdrop-filter: blur(16px) saturate(175%);
   border: 1px solid rgba(255, 255, 255, 0.78);
@@ -316,11 +350,13 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.9),
     0 0 0 1px rgba(0, 0, 0, 0.055),
     0 6px 20px -6px rgba(0, 0, 0, 0.06);
-  transform: translate3d(0, 0, 0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
 }
 
 .dark .folio-glass-subtle {
-  background-color: rgba(26, 26, 28, 0.66);
+  background-color: rgba(26, 26, 28, 0.68);
+  background-clip: padding-box;
   -webkit-backdrop-filter: blur(16px) saturate(175%);
   backdrop-filter: blur(16px) saturate(175%);
   border: 1px solid rgba(255, 255, 255, 0.11);
@@ -414,11 +450,14 @@
 
 .animate-settings-open {
   transform-origin: top right;
-  animation: folioSettingsOpen 280ms cubic-bezier(0.22, 1.15, 0.36, 1) both;
+  /* backwards-only fill so the Settings popover never retains a transform that breaks backdrop-filter */
+  -webkit-animation: folioSettingsOpen 280ms cubic-bezier(0.22, 1.15, 0.36, 1) backwards;
+  animation: folioSettingsOpen 280ms cubic-bezier(0.22, 1.15, 0.36, 1) backwards;
 }
 
 .animate-settings-close {
   transform-origin: top right;
+  -webkit-animation: folioSettingsClose 160ms cubic-bezier(0.4, 0, 1, 1) both;
   animation: folioSettingsClose 160ms cubic-bezier(0.4, 0, 1, 1) both;
 }
 
@@ -799,23 +838,24 @@
 /* Call Overlay Frosted Dock (No Outline) & Vibrant Frosted Glass Buttons (No Glow) */
 .folio-call-dock {
   background-color: rgba(232, 234, 240, 0.72);
+  background-clip: padding-box;
   -webkit-backdrop-filter: blur(26px) saturate(195%);
   backdrop-filter: blur(26px) saturate(195%);
   border: none;
   box-shadow: 0 12px 30px -10px rgba(0, 0, 0, 0.14);
-  isolation: isolate;
-  -webkit-transform: translateZ(0);
-  transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
 }
 
 .dark .folio-call-dock,
 [data-call-video="true"] .folio-call-dock {
-  background-color: rgba(255, 255, 255, 0.12);
+  background-color: rgba(255, 255, 255, 0.14);
   box-shadow: 0 14px 34px -8px rgba(0, 0, 0, 0.45);
 }
 
 .folio-glass-sky {
   background-color: rgba(14, 165, 233, 0.76);
+  background-clip: padding-box;
   -webkit-backdrop-filter: blur(20px) saturate(210%);
   backdrop-filter: blur(20px) saturate(210%);
   border: 1px solid rgba(255, 255, 255, 0.34);
@@ -823,13 +863,13 @@
     inset 0 1.5px 1px rgba(255, 255, 255, 0.46),
     0 4px 12px -4px rgba(0, 0, 0, 0.16);
   color: #FFFFFF;
-  isolation: isolate;
-  -webkit-transform: translateZ(0);
-  transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
 }
 
 .folio-glass-violet {
   background-color: rgba(124, 58, 237, 0.76);
+  background-clip: padding-box;
   -webkit-backdrop-filter: blur(20px) saturate(210%);
   backdrop-filter: blur(20px) saturate(210%);
   border: 1px solid rgba(255, 255, 255, 0.34);
@@ -837,13 +877,13 @@
     inset 0 1.5px 1px rgba(255, 255, 255, 0.46),
     0 4px 12px -4px rgba(0, 0, 0, 0.16);
   color: #FFFFFF;
-  isolation: isolate;
-  -webkit-transform: translateZ(0);
-  transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
 }
 
 .folio-glass-amber {
   background-color: rgba(245, 158, 11, 0.8);
+  background-clip: padding-box;
   -webkit-backdrop-filter: blur(20px) saturate(210%);
   backdrop-filter: blur(20px) saturate(210%);
   border: 1px solid rgba(255, 255, 255, 0.38);
@@ -851,13 +891,13 @@
     inset 0 1.5px 1px rgba(255, 255, 255, 0.5),
     0 4px 12px -4px rgba(0, 0, 0, 0.16);
   color: #FFFFFF;
-  isolation: isolate;
-  -webkit-transform: translateZ(0);
-  transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
 }
 
 .folio-glass-emerald {
   background-color: rgba(16, 185, 129, 0.8);
+  background-clip: padding-box;
   -webkit-backdrop-filter: blur(20px) saturate(210%);
   backdrop-filter: blur(20px) saturate(210%);
   border: 1px solid rgba(255, 255, 255, 0.36);
@@ -865,13 +905,13 @@
     inset 0 1.5px 1px rgba(255, 255, 255, 0.48),
     0 4px 12px -4px rgba(0, 0, 0, 0.16);
   color: #FFFFFF;
-  isolation: isolate;
-  -webkit-transform: translateZ(0);
-  transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
 }
 
 .folio-glass-crimson {
   background-color: rgba(244, 63, 94, 0.82);
+  background-clip: padding-box;
   -webkit-backdrop-filter: blur(20px) saturate(210%);
   backdrop-filter: blur(20px) saturate(210%);
   border: 1px solid rgba(255, 255, 255, 0.36);
@@ -879,7 +919,35 @@
     inset 0 1.5px 1px rgba(255, 255, 255, 0.48),
     0 4px 12px -4px rgba(0, 0, 0, 0.16);
   color: #FFFFFF;
-  isolation: isolate;
-  -webkit-transform: translateZ(0);
-  transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+
+/* Graceful frosted fallback for older WebViews without backdrop-filter support */
+@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .folio-glass,
+  .folio-glass-pill,
+  .folio-glass-button,
+  .folio-glass-subtle {
+    background-color: rgba(248, 249, 252, 0.94);
+  }
+  .dark .folio-glass,
+  .dark .folio-glass-pill,
+  .dark .folio-glass-button,
+  .dark .folio-glass-subtle {
+    background-color: rgba(24, 24, 27, 0.94);
+  }
+  .folio-glass-bar {
+    background: rgba(255, 255, 255, 0.95);
+  }
+  .dark .folio-glass-bar {
+    background: rgba(11, 11, 11, 0.95);
+  }
+  .folio-call-dock {
+    background-color: rgba(232, 234, 240, 0.92);
+  }
+  .dark .folio-call-dock,
+  [data-call-video="true"] .folio-call-dock {
+    background-color: rgba(28, 28, 32, 0.88);
+  }
 }

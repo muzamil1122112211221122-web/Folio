@@ -579,11 +579,10 @@ export const GifPickerPopover: React.FC<GifPickerPopoverProps> = ({
         ) : !configured ? (
           <div className="h-full min-h-[160px] flex flex-col items-center justify-center text-center px-4 gap-1.5">
             <p className="text-xs font-semibold text-black dark:text-white">
-              Connect your GIPHY API key
+              GIFs are currently unavailable
             </p>
             <p className="text-[11px] text-neutral-500 dark:text-neutral-400 max-w-[260px]">
-              Add <span className="font-mono text-black dark:text-white">GIPHY_API_KEY</span> in
-              environment secrets to unlock trending and searchable GIFs.
+              GIF search hasn&rsquo;t been enabled for this workspace yet. Please try again later.
             </p>
           </div>
         ) : errorMsg ? (

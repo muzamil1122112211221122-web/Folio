@@ -250,9 +250,7 @@ export const Header: React.FC<HeaderProps> = ({
           {settingsMounted && (
             <div
               className={`absolute right-0 mt-2.5 z-50 max-w-[calc(100vw-1rem)] ${
-                settingsVisible
-                  ? 'animate-settings-open pointer-events-auto'
-                  : 'animate-settings-close pointer-events-none'
+                settingsVisible ? 'pointer-events-auto' : 'pointer-events-none'
               }`}
               aria-hidden={!settingsVisible}
             >
@@ -260,6 +258,7 @@ export const Header: React.FC<HeaderProps> = ({
                 preferences={preferences}
                 profile={profile}
                 onUpdate={onUpdatePreferences}
+                className={settingsVisible ? 'animate-settings-open' : 'animate-settings-close'}
                 onLogout={
                   onLogout
                     ? () => {

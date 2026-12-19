@@ -105,8 +105,7 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[10vh] px-4 bg-black/30 backdrop-blur-sm"
-      style={{ WebkitBackdropFilter: 'blur(8px)' }}
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[10vh] px-4 bg-black/30 backdrop-blur"
       role="dialog"
       aria-modal="true"
       aria-label="Search encyclopedia"

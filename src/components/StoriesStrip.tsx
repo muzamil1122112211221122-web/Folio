@@ -223,8 +223,8 @@ function getTextBoxStyles(
             : isDarkInk
               ? 'rgba(255,255,255,0.56)'
               : 'rgba(0,0,0,0.44)',
-        backdropFilter: 'blur(12px)',
         WebkitBackdropFilter: 'blur(12px)',
+        backdropFilter: 'blur(12px)',
         border: isDarkInk
           ? '1px solid rgba(0,0,0,0.08)'
           : '1px solid rgba(255,255,255,0.18)',

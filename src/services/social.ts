@@ -230,8 +230,14 @@ export function prefetchProfileMeta(uids: string[]): void {
 }
 
 export async function uploadProfileAvatar(uid: string, file: File): Promise<string> {
-  if (file.type && !file.type.startsWith('image/')) {
+  const looksLikeImage =
+    file.type.startsWith('image/') ||
+    (!file.type && /\.(png|jpe?g|webp|gif)$/i.test(file.name || ''));
+  if (!looksLikeImage) {
     throw new Error('Please choose an image file.');
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error('Image must be under 10 MB.');
   }
 
   const bitmapUrl = URL.createObjectURL(file);
@@ -491,11 +497,12 @@ export async function getHandleProfile(rawHandle: string): Promise<HandleProfile
 
 export async function searchHandlesByPrefix(rawQuery: string): Promise<HandleProfile[]> {
   const clean = normalizeHandle(rawQuery);
+  const escaped = clean.replace(/[\\%_]/g, '\\$&');
   const req = clean
     ? supabase
         .from('profiles')
         .select('*')
-        .ilike('handle', `${clean}%`)
+        .ilike('handle', `${escaped}%`)
         .limit(20)
     : supabase.from('profiles').select('*').order('created_at', { ascending: false }).limit(20);
 
@@ -1184,6 +1191,11 @@ export async function acceptFriendRequest(req: FriendRequestItem, me: UserProfil
   );
 
   if (followErr) {
+    // Roll back friend_requests status so request does not stay stuck accepted without a follow edge
+    await supabase
+      .from('friend_requests')
+      .update({ status: 'pending', updated_at: new Date().toISOString() })
+      .eq('request_id', req.requestId);
     throwIfMissingSchema(followErr);
     throw new Error(followErr.message);
   }
@@ -1393,7 +1405,6 @@ export function subscribeChatReactions(
       .eq('chat_id', chatId);
 
     if (!active || error) return;
-    const merged: ChatReactionsMap = { ...readLocalReactions(chatId) };
     const remoteByMsg: ChatReactionsMap = {};
     for (const row of data || []) {
       const mId = String((row as Record<string, unknown>).message_id || '');
@@ -1403,12 +1414,9 @@ export function subscribeChatReactions(
       if (!remoteByMsg[mId]) remoteByMsg[mId] = {};
       remoteByMsg[mId][uId] = em;
     }
-    for (const [mId, users] of Object.entries(remoteByMsg)) {
-      merged[mId] = { ...(merged[mId] || {}), ...users };
-    }
-    currentMap = merged;
-    writeLocalReactions(chatId, merged);
-    onData(merged);
+    currentMap = remoteByMsg;
+    writeLocalReactions(chatId, remoteByMsg);
+    onData(remoteByMsg);
   };
 
   void loadRemote();
@@ -1908,7 +1916,7 @@ export function subscribeChatReadReceipts(
   };
 
   void loadPeerRemote();
-  const poll = window.setInterval(() => void loadPeerRemote(), 15_000);
+  const poll = window.setInterval(() => void loadPeerRemote(), 30_000);
 
   const onSync = (e: Event) => {
     const detail = (e as CustomEvent<{ chatId?: string }>).detail;
