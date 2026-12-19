@@ -444,7 +444,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <h2 className="text-lg font-semibold tracking-tight text-black dark:text-white truncate">
                   {profile.displayName}
                 </h2>
-                <p className="text-xs font-mono text-neutral-500 dark:text-neutral-400">
+                <p className="text-xs text-neutral-500 dark:text-neutral-400">
                   @{profile.handle} · {savedCount} saved
                 </p>
               </div>
@@ -630,7 +630,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     onChange={(e) => setHandleInput(sanitizeHandleInput(e.target.value))}
                     placeholder="your.handle_1"
                     maxLength={MAX_HANDLE_LENGTH}
-                    className="folio-glass-subtle w-full rounded-full pl-9 pr-10 py-2.5 text-sm font-mono text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
+                    className="folio-glass-subtle w-full rounded-full pl-9 pr-10 py-2.5 text-sm text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
                   />
                   {checkingHandle && (
                     <Loader2 className="w-4 h-4 animate-spin text-neutral-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
@@ -744,7 +744,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               equalWidth
               soundEnabled={soundEnabled}
               surfaceClassName="folio-glass-subtle"
-              pillClassName="bg-black dark:bg-white shadow-xs"
+              pillClassName="bg-black dark:bg-white shadow-sm"
               activeTextClassName="text-white dark:text-black font-semibold"
               inactiveTextClassName="text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white"
               buttonClassName="py-2 text-xs"
@@ -775,7 +775,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       value={handleInput}
                       onChange={(e) => setHandleInput(sanitizeHandleInput(e.target.value))}
                       placeholder="your.handle"
-                      className="folio-glass-subtle w-full rounded-full pl-9 pr-4 py-2.5 text-sm font-mono text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
+                      className="folio-glass-subtle w-full rounded-full pl-9 pr-4 py-2.5 text-sm text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
                     />
                   </div>
                 </div>
@@ -843,7 +843,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       onChange={(e) => setHandleInput(sanitizeHandleInput(e.target.value))}
                       placeholder="alex.reads_1"
                       maxLength={MAX_HANDLE_LENGTH}
-                      className="folio-glass-subtle w-full rounded-full pl-9 pr-10 py-2.5 text-sm font-mono text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
+                      className="folio-glass-subtle w-full rounded-full pl-9 pr-10 py-2.5 text-sm text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
                     />
                     {checkingHandle && (
                       <Loader2 className="w-4 h-4 animate-spin text-neutral-400 absolute right-3.5 top-1/2 -translate-y-1/2" />

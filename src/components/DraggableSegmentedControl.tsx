@@ -29,9 +29,9 @@ export function DraggableSegmentedControl<T extends string>({
   soundEnabled = false,
   equalWidth = false,
   surfaceClassName = 'folio-glass',
-  pillClassName = 'bg-white dark:bg-white/15 shadow-xs',
+  pillClassName = 'bg-black dark:bg-white shadow-sm',
   buttonClassName = 'px-3.5 py-2 text-xs',
-  activeTextClassName = 'text-black dark:text-white font-semibold',
+  activeTextClassName = 'text-white dark:text-black font-semibold',
   inactiveTextClassName = 'text-neutral-600 dark:text-neutral-400 hover:text-black dark:hover:text-white',
   deps = [],
 }: DraggableSegmentedControlProps<T>) {

@@ -1,16 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DraggableSegmentedControl } from './DraggableSegmentedControl';
 import { UserAvatar } from './UserAvatar';
 import {
   AtSign,
   Check,
-  Clock,
   Loader2,
   MessageCircle,
   Search,
-  UserCheck,
   UserMinus,
-  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -22,9 +19,9 @@ import {
   normalizeHandle,
   removeFollower,
   searchHandlesByPrefix,
-  sendFriendRequest,
   unfollowUser,
 } from '../services/social';
+import { useLiquidHoldPhysics } from '../hooks/useLiquidHoldPhysics';
 import { useOnlineUsers } from '../services/presence';
 import { useActiveStoryAuthorUids, useUnviewedStoryAuthorUids } from '../services/stories';
 import type {
@@ -35,6 +32,158 @@ import type {
 } from '../types/social';
 
 type PeopleTab = 'search' | 'requests' | 'followers' | 'following';
+
+interface DirectoryUserPillProps {
+  peerProfile: HandleProfile;
+  isPeerOnline: boolean;
+  hasStory: boolean;
+  hasUnviewedStory: boolean;
+  onOpenAvatar: (peer: HandleProfile) => void;
+  onOpenProfile: (peer: HandleProfile) => void;
+}
+
+function DirectoryUserPill({
+  peerProfile,
+  isPeerOnline,
+  hasStory,
+  hasUnviewedStory,
+  onOpenAvatar,
+  onOpenProfile,
+}: DirectoryUserPillProps) {
+  const pillHold = useLiquidHoldPhysics({
+    baseScaleX: 1.18,
+    baseScaleY: 1.18,
+    maxStretchX: 0.45,
+    maxStretchY: 0.45,
+    holdDelayMs: 120,
+    dragEngageThreshold: 3,
+    suppressClickDragThreshold: 6,
+    captureOnHold: true,
+    liftShadow: false,
+  });
+
+  return (
+    <div
+      {...pillHold.handlers}
+      style={pillHold.style}
+      onDragStart={(e) => e.preventDefault()}
+      onClick={() => {
+        if (pillHold.shouldSuppressClick()) return;
+        onOpenProfile(peerProfile);
+      }}
+      className={`folio-glass folio-no-select select-none touch-none relative w-fit max-w-full rounded-full p-1.5 pr-4 flex items-center gap-2.5 min-w-0 cursor-pointer ${
+        pillHold.lifting ? 'z-30' : 'z-10'
+      }`}
+    >
+      <button
+        type="button"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (pillHold.shouldSuppressClick()) return;
+          onOpenAvatar(peerProfile);
+        }}
+        aria-label={
+          hasStory
+            ? `View ${peerProfile.displayName}'s status`
+            : `View ${peerProfile.displayName}'s profile`
+        }
+        className="relative shrink-0 active:scale-95 transition-transform"
+      >
+        <div
+          className={`rounded-full ${
+            hasStory
+              ? hasUnviewedStory
+                ? 'ring-2 ring-yellow-400 ring-offset-1 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                : 'ring-2 ring-neutral-300 dark:ring-neutral-600 ring-offset-1 ring-offset-white dark:ring-offset-[#0B0B0B] opacity-80'
+              : ''
+          }`}
+        >
+          <UserAvatar
+            uid={peerProfile.uid}
+            name={peerProfile.displayName}
+            avatarColor={peerProfile.avatarColor}
+            avatarUrl={peerProfile.avatarUrl}
+            className="w-10 h-10"
+            textClassName="text-sm font-semibold"
+          />
+        </div>
+        {isPeerOnline && (
+          <span
+            aria-label="Online"
+            className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-yellow-400 ring-2 ring-white dark:ring-[#0B0B0B]"
+          />
+        )}
+      </button>
+      <button
+        type="button"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (pillHold.shouldSuppressClick()) return;
+          onOpenProfile(peerProfile);
+        }}
+        className="min-w-0 text-left"
+      >
+        <span className="block text-[13px] sm:text-sm font-semibold text-black dark:text-white truncate whitespace-nowrap leading-tight pointer-events-none">
+          {peerProfile.displayName}
+        </span>
+      </button>
+    </div>
+  );
+}
+
+interface DirectoryActionPillButtonProps {
+  disabled?: boolean;
+  ariaLabel?: string;
+  title?: string;
+  className: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}
+
+function DirectoryActionPillButton({
+  disabled = false,
+  ariaLabel,
+  title,
+  className,
+  onClick,
+  children,
+}: DirectoryActionPillButtonProps) {
+  const hold = useLiquidHoldPhysics({
+    baseScaleX: 1.18,
+    baseScaleY: 1.18,
+    maxStretchX: 0.42,
+    maxStretchY: 0.42,
+    holdDelayMs: 120,
+    dragEngageThreshold: 3,
+    suppressClickDragThreshold: 6,
+    captureOnHold: true,
+    liftShadow: false,
+  });
+
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      aria-label={ariaLabel}
+      title={title}
+      {...hold.handlers}
+      style={hold.style}
+      onDragStart={(e) => e.preventDefault()}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => {
+        if (hold.shouldSuppressClick()) return;
+        onClick();
+      }}
+      className={`${className} folio-no-select select-none touch-none relative shrink-0 disabled:opacity-60 ${
+        hold.lifting ? 'z-30' : 'z-10'
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
 
 interface PeopleViewProps {
   profile: UserProfile | null;
@@ -71,7 +220,27 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
   const [results, setResults] = useState<HandleProfile[]>([]);
   const [searching, setSearching] = useState(false);
   const [busyUid, setBusyUid] = useState<string | null>(null);
+  const [followBusyUids, setFollowBusyUids] = useState<Set<string>>(() => new Set());
+  const [followOverrideMap, setFollowOverrideMap] = useState<Record<string, boolean>>({});
   const [feedback, setFeedback] = useState<string | null>(null);
+  const handleSearchInputRef = useRef<HTMLInputElement>(null);
+  const handleSearchHold = useLiquidHoldPhysics({
+    baseScaleX: 1.18,
+    baseScaleY: 1.18,
+    maxStretchX: 0.45,
+    maxStretchY: 0.45,
+    holdDelayMs: 120,
+    dragEngageThreshold: 3,
+    suppressClickDragThreshold: 6,
+    captureOnHold: true,
+    liftShadow: false,
+  });
+
+  useEffect(() => {
+    if (handleSearchHold.held) {
+      handleSearchInputRef.current?.blur();
+    }
+  }, [handleSearchHold.held]);
 
   useEffect(() => {
     if (!profile) {
@@ -103,20 +272,55 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
     () => new Set(following.map((f) => f.followingUid)),
     [following]
   );
-  const followerSet = useMemo(
-    () => new Set(followers.map((f) => f.followerUid)),
-    [followers]
-  );
-  const outgoingMap = useMemo(() => {
-    const m = new Map<string, FriendRequestItem>();
-    outgoingRequests.forEach((r) => m.set(r.toUid, r));
-    return m;
-  }, [outgoingRequests]);
-  const incomingMap = useMemo(() => {
-    const m = new Map<string, FriendRequestItem>();
-    incomingRequests.forEach((r) => m.set(r.fromUid, r));
-    return m;
-  }, [incomingRequests]);
+
+  useEffect(() => {
+    setFollowOverrideMap((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.length === 0) return prev;
+      let changed = false;
+      const next = { ...prev };
+      for (const uid of keys) {
+        if (followingSet.has(uid) === prev[uid]) {
+          delete next[uid];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [followingSet]);
+
+  const isFollowingUser = (uid: string) => followOverrideMap[uid] ?? followingSet.has(uid);
+
+  const handleToggleFollow = async (target: HandleProfile) => {
+    if (!profile || followBusyUids.has(target.uid)) return;
+    const currentlyFollowing = isFollowingUser(target.uid);
+    const nextValue = !currentlyFollowing;
+    setFollowOverrideMap((prev) => ({ ...prev, [target.uid]: nextValue }));
+    setFollowBusyUids((prev) => {
+      const next = new Set(prev);
+      next.add(target.uid);
+      return next;
+    });
+    try {
+      if (currentlyFollowing) {
+        await unfollowUser(profile.uid, target.uid);
+      } else {
+        await followUserDirect(profile, target);
+      }
+    } catch {
+      setFollowOverrideMap((prev) => {
+        const next = { ...prev };
+        delete next[target.uid];
+        return next;
+      });
+    } finally {
+      setFollowBusyUids((prev) => {
+        const next = new Set(prev);
+        next.delete(target.uid);
+        return next;
+      });
+    }
+  };
 
   const runAction = async (uid: string, action: () => Promise<void>, message?: string) => {
     setBusyUid(uid);
@@ -170,40 +374,12 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
   }
 
   return (
-    <main className="max-w-3xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-6 animate-folio-enter">
-      {/* Header & Counts */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div className="space-y-1">
-          <div className="text-xs font-mono text-neutral-500 dark:text-neutral-400">
-            @{profile.handle}
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-black dark:text-white">
-            Accounts &amp; Friends
-          </h1>
-        </div>
-
-        <div className="flex items-center gap-2 text-xs">
-          <button
-            type="button"
-            onClick={() => setTab('followers')}
-            className="folio-glass-pill px-3.5 py-1.5 rounded-full text-neutral-700 dark:text-neutral-200 active:scale-95 transition-all"
-          >
-            <span className="font-semibold text-black dark:text-white tabular-nums">
-              {followers.length}
-            </span>{' '}
-            followers
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('following')}
-            className="folio-glass-pill px-3.5 py-1.5 rounded-full text-neutral-700 dark:text-neutral-200 active:scale-95 transition-all"
-          >
-            <span className="font-semibold text-black dark:text-white tabular-nums">
-              {following.length}
-            </span>{' '}
-            following
-          </button>
-        </div>
+    <main className="max-w-3xl mx-auto px-4 sm:px-6 pt-[max(1rem,env(safe-area-inset-top))] sm:pt-6 pb-10 space-y-6 animate-folio-enter">
+      {/* Header */}
+      <div className="text-center">
+        <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-black dark:text-white">
+          Accounts &amp; Friends
+        </h1>
       </div>
 
       {/* Draggable Sliding Segmented Pill Tabs */}
@@ -243,18 +419,32 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
       {/* TAB 1: SEARCH ACCOUNTS & SEND FRIEND REQUESTS */}
       {tab === 'search' && (
         <div className="space-y-4">
-          <div className="relative">
-            <Search className="w-4 h-4 text-neutral-400 absolute left-4 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search accounts by @handle…"
-              className="folio-glass w-full rounded-full pl-11 pr-10 py-3 text-sm text-black dark:text-white placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
-            />
-            {searching && (
-              <Loader2 className="w-4 h-4 animate-spin text-neutral-400 absolute right-4 top-1/2 -translate-y-1/2" />
-            )}
+          <div className="px-3.5 pt-1 pb-1 flex justify-center">
+            <div
+              {...handleSearchHold.handlers}
+              style={handleSearchHold.style}
+              onDragStart={(e) => e.preventDefault()}
+              className={`relative w-full max-w-[240px] rounded-full touch-none ${
+                handleSearchHold.lifting ? 'z-30' : 'z-10'
+              } ${handleSearchHold.held ? 'folio-no-select select-none' : ''}`}
+            >
+              <Search className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
+              <input
+                ref={handleSearchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onDragStart={(e) => e.preventDefault()}
+                draggable={false}
+                placeholder="Search Handles"
+                className={`folio-glass-subtle w-full rounded-full pl-9 pr-4 py-2 text-xs text-black dark:text-white placeholder:text-neutral-400 touch-none focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20 ${
+                  handleSearchHold.held ? 'folio-no-select select-none pointer-events-none' : ''
+                }`}
+              />
+              {searching && (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-neutral-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              )}
+            </div>
           </div>
 
           {results.length === 0 && !searching ? (
@@ -270,170 +460,56 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
               </p>
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <div className="space-y-1">
               {results.map((user) => {
-                const isFollowing = followingSet.has(user.uid);
-                const followsMe = followerSet.has(user.uid);
-                const outgoing = outgoingMap.get(user.uid);
-                const incoming = incomingMap.get(user.uid);
-                const isBusy = busyUid === user.uid;
+                const hasStory = activeStoryUids.has(user.uid);
+                const hasUnviewedStory = unviewedStoryUids.has(user.uid);
+                const followed = isFollowingUser(user.uid);
+                const busy = followBusyUids.has(user.uid);
 
                 return (
                   <div
                     key={user.uid}
-                    className="folio-glass rounded-2xl p-4 flex items-center justify-between gap-3"
+                    className="w-full px-2 py-2 rounded-2xl hover:bg-black/5 dark:hover:bg-white/10 transition-colors flex flex-wrap items-center justify-center gap-2"
                   >
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (activeStoryUids.has(user.uid) && onOpenStory) {
-                            onOpenStory(user.uid);
-                          } else {
-                            onOpenProfile?.(user);
-                          }
-                        }}
-                        aria-label={
-                          activeStoryUids.has(user.uid)
-                            ? `View ${user.displayName}'s status`
-                            : `View ${user.displayName}'s profile`
+                    <DirectoryUserPill
+                      peerProfile={user}
+                      isPeerOnline={onlineUids.has(user.uid)}
+                      hasStory={hasStory}
+                      hasUnviewedStory={hasUnviewedStory}
+                      onOpenAvatar={(target) => {
+                        if (activeStoryUids.has(target.uid) && onOpenStory) {
+                          onOpenStory(target.uid);
+                        } else {
+                          onOpenProfile?.(target);
                         }
-                        className="relative shrink-0 active:scale-95 transition-transform"
-                      >
-                        <div
-                          className={`rounded-full ${
-                            activeStoryUids.has(user.uid)
-                              ? unviewedStoryUids.has(user.uid)
-                                ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
-                                : 'ring-2 ring-neutral-300 dark:ring-neutral-600 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B] opacity-80'
-                              : ''
-                          }`}
-                        >
-                          <UserAvatar
-                            uid={user.uid}
-                            name={user.displayName}
-                            avatarColor={user.avatarColor}
-                            avatarUrl={user.avatarUrl}
-                            className="w-11 h-11"
-                            textClassName="text-sm font-semibold"
-                          />
-                        </div>
-                        {onlineUids.has(user.uid) && (
-                          <span
-                            aria-label="Online"
-                            className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-yellow-400 ring-2 ring-white dark:ring-[#0B0B0B]"
-                          />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onOpenProfile?.(user)}
-                        className="min-w-0 flex-1 text-left hover:opacity-80 transition-opacity"
-                      >
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-sm font-semibold text-black dark:text-white truncate">
-                            {user.displayName}
-                          </span>
-                          <span className="text-xs font-mono text-neutral-500 dark:text-neutral-400">
-                            @{user.handle}
-                          </span>
-                        </div>
-                        {user.bio ? (
-                          <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate mt-0.5">
-                            {user.bio}
-                          </p>
-                        ) : followsMe ? (
-                          <p className="text-[11px] text-neutral-400 mt-0.5">Follows you</p>
-                        ) : null}
-                      </button>
-                    </div>
-
+                      }}
+                      onOpenProfile={(target) => onOpenProfile?.(target)}
+                    />
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => onStartChat(user)}
-                        aria-label={`Message @${user.handle}`}
-                        className="folio-glass-pill w-9 h-9 rounded-full flex items-center justify-center text-neutral-700 dark:text-neutral-200 hover:text-black dark:hover:text-white active:scale-95 transition-all"
+                      <DirectoryActionPillButton
+                        disabled={busy}
+                        onClick={() => void handleToggleFollow(user)}
+                        className={`px-3.5 py-2 rounded-full text-[11px] font-semibold flex items-center gap-1 ${
+                          followed
+                            ? 'folio-glass text-neutral-800 dark:text-neutral-100'
+                            : 'folio-glass-yellow'
+                        }`}
                       >
-                        <MessageCircle className="w-4 h-4" />
-                      </button>
-
-                      {incoming ? (
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() =>
-                              runAction(
-                                user.uid,
-                                () => acceptFriendRequest(incoming, profile),
-                                `Connected with @${user.handle}!`
-                              )
-                            }
-                            className="px-3.5 py-2 rounded-full text-xs font-semibold bg-black text-white dark:bg-white dark:text-black active:scale-95 transition-all disabled:opacity-50"
-                          >
-                            Accept
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() =>
-                              runAction(user.uid, () => declineFriendRequest(incoming, profile))
-                            }
-                            aria-label="Decline request"
-                            className="folio-glass-pill w-8 h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-black dark:hover:text-white"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ) : isFollowing ? (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() =>
-                            runAction(
-                              user.uid,
-                              () => unfollowUser(profile.uid, user.uid),
-                              `Unfollowed @${user.handle}`
-                            )
-                          }
-                          className="folio-glass-pill inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium text-neutral-800 dark:text-neutral-200 hover:text-red-600 dark:hover:text-red-400 active:scale-95 transition-all disabled:opacity-50"
+                        {busy && <Loader2 className="w-3 h-3 animate-spin pointer-events-none" />}
+                        <span className="pointer-events-none">
+                          {followed ? 'Unfollow' : 'Follow'}
+                        </span>
+                      </DirectoryActionPillButton>
+                      {followed && (
+                        <DirectoryActionPillButton
+                          onClick={() => onStartChat(user)}
+                          ariaLabel={`Message ${user.displayName}`}
+                          title="Message"
+                          className="folio-glass-yellow w-8 h-8 rounded-full flex items-center justify-center"
                         >
-                          <UserCheck className="w-3.5 h-3.5" />
-                          <span>Unfollow</span>
-                        </button>
-                      ) : outgoing ? (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() =>
-                            runAction(
-                              user.uid,
-                              () => cancelFriendRequest(profile.uid, user.uid),
-                              `Cancelled request to @${user.handle}`
-                            )
-                          }
-                          className="folio-glass-pill inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium text-neutral-600 dark:text-neutral-300 active:scale-95 transition-all disabled:opacity-50"
-                        >
-                          <Clock className="w-3.5 h-3.5" />
-                          <span>Requested</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() =>
-                            runAction(
-                              user.uid,
-                              () => sendFriendRequest(profile, user),
-                              `Friend request sent to @${user.handle}!`
-                            )
-                          }
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold bg-black text-white dark:bg-white dark:text-black active:scale-95 transition-all disabled:opacity-50"
-                        >
-                          <UserPlus className="w-3.5 h-3.5" />
-                          <span>Add Friend</span>
-                        </button>
+                          <MessageCircle className="w-3.5 h-3.5 pointer-events-none" />
+                        </DirectoryActionPillButton>
                       )}
                     </div>
                   </div>
@@ -514,7 +590,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                           <p className="text-sm font-semibold text-black dark:text-white truncate">
                             {req.fromDisplayName}
                           </p>
-                          <p className="text-xs font-mono text-neutral-500 dark:text-neutral-400 truncate">
+                          <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
                             @{req.fromHandle} wants to connect
                           </p>
                         </button>
@@ -621,7 +697,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                           <p className="text-sm font-semibold text-black dark:text-white truncate">
                             {req.toDisplayName}
                           </p>
-                          <p className="text-xs font-mono text-neutral-500 dark:text-neutral-400 truncate">
+                          <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
                             @{req.toHandle} · Pending
                           </p>
                         </button>
@@ -720,7 +796,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                       <p className="text-sm font-semibold text-black dark:text-white truncate">
                         {edge.followerDisplayName}
                       </p>
-                      <p className="text-xs font-mono text-neutral-500 dark:text-neutral-400 truncate">
+                      <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
                         @{edge.followerHandle}
                       </p>
                     </button>
@@ -848,7 +924,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                       <p className="text-sm font-semibold text-black dark:text-white truncate">
                         {edge.followingDisplayName}
                       </p>
-                      <p className="text-xs font-mono text-neutral-500 dark:text-neutral-400 truncate">
+                      <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
                         @{edge.followingHandle}
                       </p>
                     </button>

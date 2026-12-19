@@ -1,5 +1,5 @@
 import React from 'react';
-import { Home, Library, Search, Send, User } from 'lucide-react';
+import { BookMarked, Home, Search, Send, User } from 'lucide-react';
 import { useDraggablePill } from '../hooks/useDraggablePill';
 import { useScrollCompact } from '../hooks/useScrollCompact';
 import { useActiveStoryAuthorUids } from '../services/stories';
@@ -102,14 +102,14 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       >
         <nav
           aria-label="Bottom dock"
-          className="folio-glass relative rounded-full flex items-center shadow-xl px-2 py-1.5"
+          className="folio-glass relative rounded-full flex items-center shadow-xl p-1.5"
         >
           {/* Unified Draggable Liquid Pill Track: Home · Library · Chat · Search · Profile */}
           <div
             ref={trackRef}
             style={trackStyle}
             {...trackHandlers}
-            className="relative flex items-center gap-1 sm:gap-1.5"
+            className="relative flex items-center gap-1.5 sm:gap-2"
           >
             {/* Sliding Draggable Pill Backdrop */}
             <div
@@ -125,7 +125,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               onClick={() => onNavigate('discover')}
               aria-label="Home Discover"
               title="Discover"
-              className={`relative z-10 w-10 h-10 rounded-full flex items-center justify-center transition-colors duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 ${
+              className={`relative z-10 w-10 h-10 shrink-0 rounded-full flex items-center justify-center transition-colors duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 ${
                 visualKey === 'discover'
                   ? 'text-white dark:text-black'
                   : 'text-neutral-700 dark:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/10'
@@ -141,16 +141,13 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               onClick={() => onNavigate('saved')}
               aria-label="Library and saved books"
               title="Library"
-              className={`relative z-10 h-10 px-3 gap-1.5 rounded-full flex items-center justify-center transition-colors duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 ${
+              className={`relative z-10 w-10 h-10 shrink-0 rounded-full flex items-center justify-center transition-colors duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 ${
                 visualKey === 'saved'
                   ? 'text-white dark:text-black'
                   : 'text-neutral-700 dark:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/10'
               }`}
             >
-              <Library className="w-[18px] h-[18px] shrink-0" strokeWidth={2.1} />
-              <span className="hidden sm:inline-block whitespace-nowrap text-xs font-medium">
-                Library
-              </span>
+              <BookMarked className="w-[18px] h-[18px]" strokeWidth={2.1} />
             </button>
 
             {/* 3. Message / Chat Button */}
@@ -160,23 +157,20 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               onClick={onToggleChat}
               aria-label="Direct messages and shared articles"
               title="Chats"
-              className={`relative z-10 h-10 px-3.5 gap-1.5 rounded-full flex items-center transition-colors duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 ${
+              className={`relative z-10 w-10 h-10 shrink-0 rounded-full flex items-center justify-center transition-colors duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 ${
                 visualKey === 'chat'
                   ? 'text-white dark:text-black'
                   : 'text-neutral-700 dark:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/10'
               }`}
             >
-              <span className="relative inline-flex shrink-0">
-                <Send className="w-[17px] h-[17px]" strokeWidth={2.1} />
+              <span className="relative inline-flex items-center justify-center">
+                <Send className="w-[18px] h-[18px]" strokeWidth={2.1} />
                 {unreadCount > 0 && (
                   <span
                     aria-label="Unread messages"
                     className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-yellow-400 ring-[1.5px] ring-white/90 dark:ring-neutral-900/90"
                   />
                 )}
-              </span>
-              <span className="hidden sm:inline-block whitespace-nowrap text-xs font-medium">
-                Chat
               </span>
             </button>
 
@@ -187,7 +181,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               onClick={() => onNavigate('people')}
               aria-label="Search accounts, friend requests and followers"
               title="Accounts & Friends"
-              className={`relative z-10 w-10 h-10 rounded-full flex items-center justify-center transition-colors duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 ${
+              className={`relative z-10 w-10 h-10 shrink-0 rounded-full flex items-center justify-center transition-colors duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 ${
                 visualKey === 'people'
                   ? 'text-white dark:text-black'
                   : 'text-neutral-700 dark:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/10'
@@ -208,44 +202,32 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               onClick={onOpenAccount}
               aria-label={profile ? `Account @${profile.handle}` : 'Sign in or create account'}
               title={profile ? `@${profile.handle}` : 'Sign in / Create account'}
-              className={`relative z-10 h-10 px-1.5 md:pl-1.5 md:pr-3 md:gap-1.5 rounded-full flex items-center justify-center transition-colors duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 ${
+              className={`relative z-10 w-10 h-10 shrink-0 rounded-full flex items-center justify-center transition-colors duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 ${
                 visualKey === 'account'
                   ? 'text-white dark:text-black'
                   : 'text-neutral-800 dark:text-neutral-100 hover:bg-black/5 dark:hover:bg-white/10'
               }`}
             >
               {profile ? (
-                <>
-                  <div
-                    className={`rounded-full shrink-0 ${
-                      activeStoryUids.has(profile.uid)
-                        ? 'ring-2 ring-yellow-400 ring-offset-1 ring-offset-white dark:ring-offset-[#0B0B0B]'
-                        : 'ring-1 ring-white/30'
-                    }`}
-                  >
-                    <UserAvatar
-                      uid={profile.uid}
-                      name={profile.displayName}
-                      avatarColor={profile.avatarColor}
-                      avatarUrl={profile.avatarUrl}
-                      allowEmptyAvatar
-                      className="w-7 h-7"
-                      textClassName="text-xs font-semibold"
-                    />
-                  </div>
-                  <span className="hidden md:inline-block whitespace-nowrap text-xs font-mono max-w-[96px] truncate">
-                    @{profile.handle}
-                  </span>
-                </>
+                <div
+                  className={`rounded-full shrink-0 ${
+                    activeStoryUids.has(profile.uid)
+                      ? 'ring-2 ring-yellow-400 ring-offset-1 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                      : 'ring-1 ring-white/30'
+                  }`}
+                >
+                  <UserAvatar
+                    uid={profile.uid}
+                    name={profile.displayName}
+                    avatarColor={profile.avatarColor}
+                    avatarUrl={profile.avatarUrl}
+                    allowEmptyAvatar
+                    className="w-7 h-7"
+                    textClassName="text-xs font-semibold"
+                  />
+                </div>
               ) : (
-                <>
-                  <span className="w-7 h-7 rounded-full flex items-center justify-center">
-                    <User className="w-4 h-4" />
-                  </span>
-                  <span className="hidden sm:inline-block whitespace-nowrap text-xs font-medium">
-                    Sign in
-                  </span>
-                </>
+                <User className="w-[18px] h-[18px]" strokeWidth={2.1} />
               )}
             </button>
           </div>

@@ -34,7 +34,8 @@ export const ReaderSettingsPopover: React.FC<ReaderSettingsPopoverProps> = ({
           equalWidth
           soundEnabled={preferences.soundEnabled}
           surfaceClassName="bg-neutral-100 dark:bg-neutral-900"
-          pillClassName="bg-white dark:bg-neutral-800 shadow-xs"
+          pillClassName="bg-black dark:bg-white shadow-sm"
+          activeTextClassName="text-white dark:text-black font-semibold"
           buttonClassName="py-1.5 px-3 text-xs"
           value={preferences.theme}
           onChange={(theme) => onUpdate({ theme })}
@@ -72,7 +73,8 @@ export const ReaderSettingsPopover: React.FC<ReaderSettingsPopoverProps> = ({
           equalWidth
           soundEnabled={preferences.soundEnabled}
           surfaceClassName="bg-neutral-100 dark:bg-neutral-900"
-          pillClassName="bg-white dark:bg-neutral-800 shadow-xs"
+          pillClassName="bg-black dark:bg-white shadow-sm"
+          activeTextClassName="text-white dark:text-black font-semibold"
           buttonClassName="py-1.5 px-3 text-xs"
           value={preferences.font}
           onChange={(font) => onUpdate({ font })}
@@ -93,7 +95,8 @@ export const ReaderSettingsPopover: React.FC<ReaderSettingsPopoverProps> = ({
           equalWidth
           soundEnabled={preferences.soundEnabled}
           surfaceClassName="bg-neutral-100 dark:bg-neutral-900"
-          pillClassName="bg-white dark:bg-neutral-800 shadow-xs"
+          pillClassName="bg-black dark:bg-white shadow-sm"
+          activeTextClassName="text-white dark:text-black font-semibold"
           buttonClassName="py-1.5 px-2 text-xs"
           value={preferences.size}
           onChange={(size) => onUpdate({ size })}
@@ -162,7 +165,7 @@ export const ReaderSettingsPopover: React.FC<ReaderSettingsPopoverProps> = ({
             <p className="text-xs font-semibold text-black dark:text-white truncate">
               {profile.displayName}
             </p>
-            <p className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400 truncate">
+            <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
               @{profile.handle}
             </p>
           </div>

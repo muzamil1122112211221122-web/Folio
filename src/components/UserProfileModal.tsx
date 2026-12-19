@@ -8,7 +8,6 @@ import {
   Loader2,
   MessageCircle,
   Phone,
-  Sparkles,
   UserCheck,
   UserPlus,
   Video,
@@ -38,7 +37,62 @@ import type {
 import { DraggableSegmentedControl } from './DraggableSegmentedControl';
 import { ProfileChoicePopup } from './ProfileChoicePopup';
 import { ProfilePhotoViewerModal } from './ProfilePhotoViewerModal';
+import { useLiquidHoldPhysics } from '../hooks/useLiquidHoldPhysics';
 import { UserAvatar } from './UserAvatar';
+
+interface LiquidGlassButtonProps {
+  type?: 'button' | 'submit';
+  disabled?: boolean;
+  ariaLabel?: string;
+  className: string;
+  onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  children: React.ReactNode;
+}
+
+function LiquidGlassButton({
+  type = 'button',
+  disabled = false,
+  ariaLabel,
+  className,
+  onClick,
+  children,
+}: LiquidGlassButtonProps) {
+  const hold = useLiquidHoldPhysics({
+    baseScaleX: 1.18,
+    baseScaleY: 1.18,
+    maxStretchX: 0.42,
+    maxStretchY: 0.42,
+    holdDelayMs: 120,
+    dragEngageThreshold: 3,
+    suppressClickDragThreshold: 6,
+    captureOnHold: true,
+    liftShadow: false,
+  });
+
+  return (
+    <button
+      type={type}
+      disabled={disabled}
+      aria-label={ariaLabel}
+      {...hold.handlers}
+      style={hold.style}
+      onDragStart={(e) => e.preventDefault()}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={(e) => {
+        if (hold.shouldSuppressClick()) {
+          e.preventDefault();
+          return;
+        }
+        onClick?.(e);
+      }}
+      className={`${className} folio-no-select select-none touch-none relative disabled:opacity-50 ${
+        hold.lifting ? 'z-30' : 'z-10'
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
 
 interface UserProfileModalProps {
   user: HandleProfile | null;
@@ -289,41 +343,30 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
       className="fixed inset-0 z-[75] bg-white dark:bg-[#0B0B0B] text-black dark:text-white overflow-y-auto animate-folio-enter"
     >
       {/* Top Sticky Glass Header matching Folio editorial aesthetic */}
-      <header className="sticky top-0 z-20 backdrop-blur-xl bg-white/80 dark:bg-[#0B0B0B]/80 border-b border-black/[0.06] dark:border-white/[0.08]">
+      <header className="sticky top-0 z-20 backdrop-blur-xl bg-white/80 dark:bg-[#0B0B0B]/80">
         <div className="max-w-3xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-3">
-          <button
-            type="button"
+          <LiquidGlassButton
             onClick={onClose}
-            aria-label="Back"
-            className="folio-glass-pill h-9 px-3 rounded-full inline-flex items-center gap-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:text-black dark:hover:text-white active:scale-95 transition-transform"
+            ariaLabel="Back"
+            className="folio-glass-button h-9 px-3 rounded-full inline-flex items-center gap-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:text-black dark:hover:text-white"
           >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Back</span>
-          </button>
+            <ArrowLeft className="w-4 h-4 pointer-events-none" />
+            <span className="pointer-events-none">Back</span>
+          </LiquidGlassButton>
 
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-xs sm:text-sm font-semibold text-neutral-900 dark:text-neutral-100 truncate">
-              @{target.handle}
-            </span>
-            {isOnline && (
-              <span
-                aria-label="Online"
-                className="w-2 h-2 rounded-full bg-yellow-400 shrink-0"
-              />
-            )}
+          <div className="flex items-center justify-center min-w-0">
             {(loadingProfile || loadingShelf) && (
               <Loader2 className="w-3.5 h-3.5 animate-spin text-neutral-400 shrink-0" />
             )}
           </div>
 
-          <button
-            type="button"
+          <LiquidGlassButton
             onClick={onClose}
-            aria-label="Close profile"
-            className="folio-glass-pill w-9 h-9 rounded-full flex items-center justify-center text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white shrink-0 active:scale-95 transition-transform"
+            ariaLabel="Close profile"
+            className="folio-glass-button w-9 h-9 rounded-full flex items-center justify-center text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white shrink-0"
           >
-            <X className="w-4 h-4" />
-          </button>
+            <X className="w-4 h-4 pointer-events-none" />
+          </LiquidGlassButton>
         </div>
       </header>
 
@@ -473,22 +516,19 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
           {/* Action Buttons Row */}
           <div className="flex items-center gap-2 flex-wrap">
             {hasStory && (
-              <button
-                type="button"
+              <LiquidGlassButton
                 onClick={() => onViewStory(target.uid)}
-                className="folio-glass-yellow py-2 px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all"
+                className="folio-glass-yellow py-2 px-4 rounded-full text-xs font-semibold flex items-center justify-center"
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>View Status</span>
-              </button>
+                <span className="pointer-events-none">View Status</span>
+              </LiquidGlassButton>
             )}
 
             {!relationship.isSelf && (
               <>
                 {relationship.incoming ? (
                   <>
-                    <button
-                      type="button"
+                    <LiquidGlassButton
                       disabled={busyAction}
                       onClick={() =>
                         void runSocialAction(
@@ -496,25 +536,23 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                           `Connected with @${target.handle}!`
                         )
                       }
-                      className="flex-1 min-w-[110px] py-2 px-4 rounded-full text-xs font-semibold bg-black text-white dark:bg-white dark:text-black flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all disabled:opacity-50"
+                      className="folio-glass-yellow flex-1 min-w-[110px] py-2 px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5"
                     >
-                      <Check className="w-3.5 h-3.5" />
-                      <span>Accept</span>
-                    </button>
-                    <button
-                      type="button"
+                      <Check className="w-3.5 h-3.5 pointer-events-none" />
+                      <span className="pointer-events-none">Accept</span>
+                    </LiquidGlassButton>
+                    <LiquidGlassButton
                       disabled={busyAction}
                       onClick={() =>
                         void runSocialAction(() => declineFriendRequest(relationship.incoming!, me))
                       }
-                      className="folio-glass-pill py-2 px-4 rounded-full text-xs font-medium text-neutral-600 dark:text-neutral-300 active:scale-[0.98] transition-all disabled:opacity-50"
+                      className="folio-glass-button py-2 px-4 rounded-full text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:text-black dark:hover:text-white"
                     >
-                      Decline
-                    </button>
+                      <span className="pointer-events-none">Decline</span>
+                    </LiquidGlassButton>
                   </>
                 ) : relationship.isFollowing ? (
-                  <button
-                    type="button"
+                  <LiquidGlassButton
                     disabled={busyAction}
                     onClick={() =>
                       void runSocialAction(
@@ -522,14 +560,13 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                         `Unfollowed @${target.handle}`
                       )
                     }
-                    className="folio-glass-pill flex-1 min-w-[115px] py-2 px-4 rounded-full text-xs font-medium text-neutral-800 dark:text-neutral-200 hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all disabled:opacity-50"
+                    className="folio-glass-button flex-1 min-w-[115px] py-2 px-4 rounded-full text-xs font-medium text-neutral-800 dark:text-neutral-200 hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center gap-1.5"
                   >
-                    <UserCheck className="w-3.5 h-3.5" />
-                    <span>Following</span>
-                  </button>
+                    <UserCheck className="w-3.5 h-3.5 pointer-events-none" />
+                    <span className="pointer-events-none">Following</span>
+                  </LiquidGlassButton>
                 ) : relationship.outgoing ? (
-                  <button
-                    type="button"
+                  <LiquidGlassButton
                     disabled={busyAction}
                     onClick={() =>
                       void runSocialAction(
@@ -537,14 +574,13 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                         `Cancelled request to @${target.handle}`
                       )
                     }
-                    className="folio-glass-pill flex-1 min-w-[115px] py-2 px-4 rounded-full text-xs font-medium text-neutral-600 dark:text-neutral-300 flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all disabled:opacity-50"
+                    className="folio-glass-button flex-1 min-w-[115px] py-2 px-4 rounded-full text-xs font-medium text-neutral-700 dark:text-neutral-200 flex items-center justify-center gap-1.5"
                   >
-                    <Clock className="w-3.5 h-3.5" />
-                    <span>Requested</span>
-                  </button>
+                    <Clock className="w-3.5 h-3.5 pointer-events-none" />
+                    <span className="pointer-events-none">Requested</span>
+                  </LiquidGlassButton>
                 ) : (
-                  <button
-                    type="button"
+                  <LiquidGlassButton
                     disabled={busyAction}
                     onClick={() =>
                       void runSocialAction(
@@ -552,49 +588,46 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                         `Friend request sent to @${target.handle}!`
                       )
                     }
-                    className="flex-1 min-w-[115px] py-2 px-4 rounded-full text-xs font-semibold bg-black text-white dark:bg-white dark:text-black flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all disabled:opacity-50"
+                    className="folio-glass-yellow flex-1 min-w-[115px] py-2 px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5"
                   >
-                    <UserPlus className="w-3.5 h-3.5" />
-                    <span>Follow</span>
-                  </button>
+                    <UserPlus className="w-3.5 h-3.5 pointer-events-none" />
+                    <span className="pointer-events-none">Follow</span>
+                  </LiquidGlassButton>
                 )}
 
-                <button
-                  type="button"
+                <LiquidGlassButton
                   onClick={() => {
                     onClose();
                     onStartChat(target);
                   }}
-                  className="folio-glass-pill flex-1 min-w-[115px] py-2 px-4 rounded-full text-xs font-semibold text-black dark:text-white flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all"
+                  className="folio-glass-button flex-1 min-w-[115px] py-2 px-4 rounded-full text-xs font-semibold text-black dark:text-white flex items-center justify-center gap-1.5"
                 >
-                  <MessageCircle className="w-3.5 h-3.5" />
-                  <span>Message</span>
-                </button>
+                  <MessageCircle className="w-3.5 h-3.5 pointer-events-none" />
+                  <span className="pointer-events-none">Message</span>
+                </LiquidGlassButton>
 
                 {onStartCall && (
                   <>
-                    <button
-                      type="button"
+                    <LiquidGlassButton
                       onClick={() => {
                         onClose();
                         onStartCall(target, 'audio');
                       }}
-                      aria-label={`Audio call ${target.displayName}`}
-                      className="folio-glass-button w-9 h-9 rounded-full flex items-center justify-center text-neutral-700 dark:text-neutral-200 hover:text-black dark:hover:text-white shrink-0 active:scale-95 transition-transform"
+                      ariaLabel={`Audio call ${target.displayName}`}
+                      className="folio-glass-button w-9 h-9 rounded-full flex items-center justify-center text-neutral-700 dark:text-neutral-200 hover:text-black dark:hover:text-white shrink-0"
                     >
-                      <Phone className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
+                      <Phone className="w-4 h-4 pointer-events-none" />
+                    </LiquidGlassButton>
+                    <LiquidGlassButton
                       onClick={() => {
                         onClose();
                         onStartCall(target, 'video');
                       }}
-                      aria-label={`Video call ${target.displayName}`}
-                      className="folio-glass-button w-9 h-9 rounded-full flex items-center justify-center text-neutral-700 dark:text-neutral-200 hover:text-black dark:hover:text-white shrink-0 active:scale-95 transition-transform"
+                      ariaLabel={`Video call ${target.displayName}`}
+                      className="folio-glass-button w-9 h-9 rounded-full flex items-center justify-center text-neutral-700 dark:text-neutral-200 hover:text-black dark:hover:text-white shrink-0"
                     >
-                      <Video className="w-4 h-4" />
-                    </button>
+                      <Video className="w-4 h-4 pointer-events-none" />
+                    </LiquidGlassButton>
                   </>
                 )}
               </>

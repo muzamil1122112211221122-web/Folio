@@ -1019,9 +1019,9 @@ function RecentChatUserPill({
   onOpenThread,
 }: RecentChatUserPillProps) {
   const pillHold = useLiquidHoldPhysics({
-    baseScaleX: 1.035,
+    baseScaleX: 1.18,
     baseScaleY: 1.18,
-    maxStretchX: 0.16,
+    maxStretchX: 0.45,
     maxStretchY: 0.45,
     holdDelayMs: 120,
     dragEngageThreshold: 3,
@@ -1415,10 +1415,11 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
     preventDefaultOnDown: true,
     capturePointer: true,
   });
+  const msgBarScale = composerHeight <= 56 ? 1.18 : composerHeight <= 96 ? 1.12 : 1.07;
   const msgBarHold = useLiquidHoldPhysics({
-    baseScaleX: 1.035,
-    baseScaleY: composerHeight <= 56 ? 1.18 : composerHeight <= 96 ? 1.12 : 1.07,
-    maxStretchX: 0.16,
+    baseScaleX: msgBarScale,
+    baseScaleY: msgBarScale,
+    maxStretchX: 0.45,
     maxStretchY: 0.45,
     holdDelayMs: 160,
     dragEngageThreshold: 5,
@@ -1426,9 +1427,9 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
     captureOnHold: true,
   });
   const inboxSearchHold = useLiquidHoldPhysics({
-    baseScaleX: 1.035,
+    baseScaleX: 1.18,
     baseScaleY: 1.18,
-    maxStretchX: 0.16,
+    maxStretchX: 0.45,
     maxStretchY: 0.45,
     holdDelayMs: 120,
     dragEngageThreshold: 3,
@@ -2984,7 +2985,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                   ariaLabel="Chat inbox sections"
                   soundEnabled={soundEnabled}
                   surfaceClassName="folio-glass-subtle w-fit max-w-full"
-                  pillClassName="bg-black dark:bg-white shadow-xs"
+                  pillClassName="bg-black dark:bg-white shadow-sm"
                   activeTextClassName="text-white dark:text-black font-semibold"
                   inactiveTextClassName="text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white"
                   buttonClassName="px-3 py-1.5 text-[11px] leading-none"

@@ -143,7 +143,7 @@ export function useLiquidHoldPhysics({
     didDragRef.current = false;
 
     const elapsed = downAtRef.current > 0 ? Date.now() - downAtRef.current : 999;
-    const minPopMs = 135;
+    const minPopMs = 185;
     if (!immediate && !wasHeldOrDragged && downAtRef.current > 0 && elapsed < minPopMs) {
       const cur = optsRef.current;
       setState({
@@ -323,18 +323,19 @@ export function useLiquidHoldPhysics({
       ? 'none'
       : state.pressing
         ? liftShadow
-          ? 'transform 140ms cubic-bezier(0.22, 1.38, 0.36, 1), box-shadow 140ms ease'
-          : 'transform 140ms cubic-bezier(0.22, 1.38, 0.36, 1)'
+          ? 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1)'
+          : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)'
         : liftShadow
-          ? 'transform 380ms cubic-bezier(0.18, 1.32, 0.32, 1), box-shadow 260ms ease'
-          : 'transform 380ms cubic-bezier(0.18, 1.32, 0.32, 1)';
+          ? 'transform 460ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 380ms cubic-bezier(0.16, 1, 0.3, 1)'
+          : 'transform 460ms cubic-bezier(0.16, 1, 0.3, 1)';
 
   const lifting = state.pressing || state.held;
 
   const style: React.CSSProperties = {
     transform,
     transition,
-    willChange: lifting ? 'transform' : undefined,
+    willChange: 'transform',
+    backfaceVisibility: 'hidden',
     boxShadow:
       lifting && liftShadow
         ? '0 20px 42px -6px rgba(0, 0, 0, 0.32), inset 0 2px 1.5px rgba(255, 255, 255, 0.9)'

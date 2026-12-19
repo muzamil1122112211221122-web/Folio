@@ -8,7 +8,6 @@ import {
   Edit3,
   Loader2,
   LogOut,
-  Plus,
   Trash2,
   Users,
   X,
@@ -34,7 +33,64 @@ import { DraggableSegmentedControl } from './DraggableSegmentedControl';
 import { AvatarCropModal } from './AvatarCropModal';
 import { ProfileChoicePopup } from './ProfileChoicePopup';
 import { ProfilePhotoViewerModal } from './ProfilePhotoViewerModal';
+import { useLiquidHoldPhysics } from '../hooks/useLiquidHoldPhysics';
 import { UserAvatar } from './UserAvatar';
+
+interface LiquidGlassButtonProps {
+  type?: 'button' | 'submit';
+  disabled?: boolean;
+  ariaLabel?: string;
+  compact?: boolean;
+  className: string;
+  onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  children: React.ReactNode;
+}
+
+function LiquidGlassButton({
+  type = 'button',
+  disabled = false,
+  ariaLabel,
+  compact = false,
+  className,
+  onClick,
+  children,
+}: LiquidGlassButtonProps) {
+  const hold = useLiquidHoldPhysics({
+    baseScaleX: 1.18,
+    baseScaleY: 1.18,
+    maxStretchX: 0.42,
+    maxStretchY: 0.42,
+    holdDelayMs: 120,
+    dragEngageThreshold: 3,
+    suppressClickDragThreshold: 6,
+    captureOnHold: true,
+    liftShadow: false,
+  });
+
+  return (
+    <button
+      type={type}
+      disabled={disabled}
+      aria-label={ariaLabel}
+      {...hold.handlers}
+      style={hold.style}
+      onDragStart={(e) => e.preventDefault()}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={(e) => {
+        if (hold.shouldSuppressClick()) {
+          e.preventDefault();
+          return;
+        }
+        onClick?.(e);
+      }}
+      className={`${className} folio-no-select select-none touch-none relative disabled:opacity-50 ${
+        hold.lifting ? 'z-30' : 'z-10'
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
 
 interface ProfileViewProps {
   profile: UserProfile;
@@ -368,7 +424,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   };
 
   return (
-    <main className="max-w-3xl mx-auto px-3 sm:px-6 pt-4 pb-16 space-y-6 animate-folio-enter">
+    <main className="max-w-3xl mx-auto px-3 sm:px-6 pt-[max(1rem,env(safe-area-inset-top))] sm:pt-6 pb-16 space-y-6 animate-folio-enter">
       <input
         ref={dpInputRef}
         type="file"
@@ -420,17 +476,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 />
               </div>
             </button>
-
-            {onAddStory && (
-              <button
-                type="button"
-                onClick={onAddStory}
-                aria-label="Create new status"
-                className="absolute -top-0.5 -right-0.5 w-6 h-6 rounded-full bg-yellow-400 text-[#1A1604] ring-2 ring-white dark:ring-[#0B0B0B] flex items-center justify-center shadow-sm active:scale-90 transition-transform"
-              >
-                <Plus className="w-3.5 h-3.5 stroke-[2.75]" />
-              </button>
-            )}
 
             {onlineUids.has(profile.uid) && (
               <span
@@ -511,42 +556,46 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           )}
         </div>
 
-        {/* Instagram-style Action Buttons Row */}
+        {/* Instagram-style Frosted Glass Action Buttons Row */}
         <div className="flex items-center gap-2 flex-wrap">
-          <button
-            type="button"
+          <LiquidGlassButton
             onClick={() => {
               setEditing((v) => !v);
               setSaveError(null);
             }}
-            className={`flex-1 min-w-[120px] py-2 px-4 rounded-full text-xs font-medium flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all ${
+            className={`flex-1 min-w-[120px] py-2 px-4 rounded-full text-xs font-medium flex items-center justify-center gap-1.5 ${
               editing
-                ? 'bg-black text-white dark:bg-white dark:text-black'
-                : 'folio-glass-pill text-black dark:text-white'
+                ? 'folio-glass-yellow font-semibold'
+                : 'folio-glass-button text-black dark:text-white'
             }`}
           >
-            {editing ? <X className="w-3.5 h-3.5" /> : <Edit3 className="w-3.5 h-3.5" />}
-            <span>{editing ? 'Close editor' : 'Edit profile'}</span>
-          </button>
+            {editing ? (
+              <X className="w-3.5 h-3.5 pointer-events-none" />
+            ) : (
+              <Edit3 className="w-3.5 h-3.5 pointer-events-none" />
+            )}
+            <span className="pointer-events-none">
+              {editing ? 'Close editor' : 'Edit profile'}
+            </span>
+          </LiquidGlassButton>
 
-          <button
-            type="button"
+          <LiquidGlassButton
             onClick={onOpenPeople}
-            className="flex-1 min-w-[120px] folio-glass-pill py-2 px-4 rounded-full text-xs font-medium text-black dark:text-white flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all"
+            className="flex-1 min-w-[120px] folio-glass-button py-2 px-4 rounded-full text-xs font-medium text-black dark:text-white flex items-center justify-center gap-1.5"
           >
-            <Users className="w-3.5 h-3.5" />
-            <span>Friends</span>
-          </button>
+            <Users className="w-3.5 h-3.5 pointer-events-none" />
+            <span className="pointer-events-none">Friends</span>
+          </LiquidGlassButton>
 
-          <button
-            type="button"
+          <LiquidGlassButton
+            compact
             onClick={onLogout}
-            aria-label="Log out"
-            className="folio-glass-pill py-2 px-3.5 rounded-full text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all"
+            ariaLabel="Log out"
+            className="folio-glass-button py-2 px-3.5 rounded-full text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:text-black dark:hover:text-white flex items-center justify-center gap-1.5"
           >
-            <LogOut className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Log out</span>
-          </button>
+            <LogOut className="w-3.5 h-3.5 pointer-events-none" />
+            <span className="hidden sm:inline pointer-events-none">Log out</span>
+          </LiquidGlassButton>
         </div>
 
         {/* Inline Edit Profile Drawer */}
@@ -582,30 +631,31 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </div>
               </button>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
+                <LiquidGlassButton
                   disabled={uploadingDp}
                   onClick={() => dpInputRef.current?.click()}
-                  className="folio-glass-pill px-3.5 py-1.5 rounded-full text-xs font-medium text-black dark:text-white inline-flex items-center gap-1.5 active:scale-95 transition-transform disabled:opacity-50"
+                  className="folio-glass-button px-3.5 py-1.5 rounded-full text-xs font-medium text-black dark:text-white inline-flex items-center gap-1.5"
                 >
                   {uploadingDp ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin pointer-events-none" />
                   ) : (
-                    <Camera className="w-3.5 h-3.5" />
+                    <Camera className="w-3.5 h-3.5 pointer-events-none" />
                   )}
-                  <span>{avatarUrl ? 'Change DP' : 'Upload DP'}</span>
-                </button>
+                  <span className="pointer-events-none">
+                    {avatarUrl ? 'Change DP' : 'Upload DP'}
+                  </span>
+                </LiquidGlassButton>
                 {avatarUrl && (
-                  <button
-                    type="button"
+                  <LiquidGlassButton
+                    compact
                     disabled={uploadingDp}
                     onClick={() => void handleRemoveDp()}
-                    aria-label="Remove profile photo"
-                    className="folio-glass-pill px-2.5 py-1.5 rounded-full text-xs font-medium text-red-600 dark:text-red-400 inline-flex items-center gap-1 active:scale-95 transition-transform disabled:opacity-50"
+                    ariaLabel="Remove profile photo"
+                    className="folio-glass-button px-2.5 py-1.5 rounded-full text-xs font-medium text-red-600 dark:text-red-400 inline-flex items-center gap-1"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Remove</span>
-                  </button>
+                    <Trash2 className="w-3.5 h-3.5 pointer-events-none" />
+                    <span className="pointer-events-none">Remove</span>
+                  </LiquidGlassButton>
                 )}
               </div>
             </div>
@@ -712,18 +762,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 {PRONOUN_PRESETS.map((tag) => {
                   const selected = pronouns.trim().toLowerCase() === tag;
                   return (
-                    <button
+                    <LiquidGlassButton
                       key={tag}
-                      type="button"
+                      compact
                       onClick={() => setPronouns(selected ? '' : tag)}
-                      className={`px-3 py-1 rounded-full text-xs font-medium transition-all active:scale-95 ${
+                      className={`px-3 py-1 rounded-full text-xs font-medium ${
                         selected
-                          ? 'bg-black text-white dark:bg-white dark:text-black'
-                          : 'folio-glass-pill text-neutral-700 dark:text-neutral-300'
+                          ? 'folio-glass-yellow font-semibold'
+                          : 'folio-glass-button text-neutral-700 dark:text-neutral-300'
                       }`}
                     >
-                      {tag}
-                    </button>
+                      <span className="pointer-events-none">{tag}</span>
+                    </LiquidGlassButton>
                   );
                 })}
                 <input
@@ -760,39 +810,39 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 {GENDER_PRESETS.map((opt) => {
                   const selected = !customGenderMode && gender === opt;
                   return (
-                    <button
+                    <LiquidGlassButton
                       key={opt}
-                      type="button"
+                      compact
                       onClick={() => {
                         setCustomGenderMode(false);
                         setGender(selected ? '' : opt);
                       }}
-                      className={`px-3 py-1 rounded-full text-xs font-medium transition-all active:scale-95 ${
+                      className={`px-3 py-1 rounded-full text-xs font-medium ${
                         selected
-                          ? 'bg-black text-white dark:bg-white dark:text-black'
-                          : 'folio-glass-pill text-neutral-700 dark:text-neutral-300'
+                          ? 'folio-glass-yellow font-semibold'
+                          : 'folio-glass-button text-neutral-700 dark:text-neutral-300'
                       }`}
                     >
-                      {opt}
-                    </button>
+                      <span className="pointer-events-none">{opt}</span>
+                    </LiquidGlassButton>
                   );
                 })}
-                <button
-                  type="button"
+                <LiquidGlassButton
+                  compact
                   onClick={() => {
                     setCustomGenderMode(true);
                     if ((GENDER_PRESETS as readonly string[]).includes(gender)) {
                       setGender('');
                     }
                   }}
-                  className={`px-3 py-1 rounded-full text-xs font-medium transition-all active:scale-95 ${
+                  className={`px-3 py-1 rounded-full text-xs font-medium ${
                     customGenderMode
-                      ? 'bg-black text-white dark:bg-white dark:text-black'
-                      : 'folio-glass-pill text-neutral-700 dark:text-neutral-300'
+                      ? 'folio-glass-yellow font-semibold'
+                      : 'folio-glass-button text-neutral-700 dark:text-neutral-300'
                   }`}
                 >
-                  Custom
-                </button>
+                  <span className="pointer-events-none">Custom</span>
+                </LiquidGlassButton>
               </div>
               {customGenderMode && (
                 <input
@@ -825,7 +875,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 ))}
               </div>
 
-              <button
+              <LiquidGlassButton
                 type="submit"
                 disabled={
                   saving ||
@@ -834,15 +884,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   Boolean(handleError) ||
                   (handleChanged && handleAvailable === false)
                 }
-                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-full text-xs font-semibold bg-black text-white dark:bg-white dark:text-black active:scale-95 transition-all disabled:opacity-50"
+                className="folio-glass-yellow inline-flex items-center gap-1.5 px-5 py-2 rounded-full text-xs font-semibold"
               >
                 {saving ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin pointer-events-none" />
                 ) : saveNotice ? (
-                  <Check className="w-3.5 h-3.5" />
+                  <Check className="w-3.5 h-3.5 pointer-events-none" />
                 ) : null}
-                <span>{saveNotice || 'Save changes'}</span>
-              </button>
+                <span className="pointer-events-none">{saveNotice || 'Save changes'}</span>
+              </LiquidGlassButton>
             </div>
 
             {saveError && <p className="text-xs text-red-600 dark:text-red-400">{saveError}</p>}
@@ -902,13 +952,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               ? 'Every article you open automatically adds its cover here, like an Instagram shelf.'
               : 'Bookmark articles while reading to keep their covers pinned here.'}
           </p>
-          <button
-            type="button"
+          <LiquidGlassButton
             onClick={onDiscover}
-            className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full text-xs font-semibold bg-black text-white dark:bg-white dark:text-black active:scale-95 transition-all"
+            className="folio-glass-yellow inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full text-xs font-semibold"
           >
-            Explore Discover
-          </button>
+            <span className="pointer-events-none">Explore</span>
+          </LiquidGlassButton>
         </div>
       ) : (
         <section

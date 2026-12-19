@@ -685,7 +685,13 @@ export default function App() {
           route.tab === 'chat' ? 'pb-0' : 'pb-24'
         }`}
       >
-        {!(storyOverlayOpen || route.tab === 'chat') && (
+        {!(
+          storyOverlayOpen ||
+          route.tab === 'chat' ||
+          route.tab === 'saved' ||
+          route.tab === 'people' ||
+          route.tab === 'profile'
+        ) && (
           <Header
             activeTab={route.tab}
             preferences={preferences}

@@ -27,8 +27,8 @@ interface HeaderProps {
   isRandomLoading?: boolean;
 }
 
-type TopNavTab = 'discover' | 'on-this-day' | 'saved' | 'random';
-const TOP_NAV_KEYS: readonly TopNavTab[] = ['discover', 'on-this-day', 'saved', 'random'];
+type TopNavTab = 'discover' | 'on-this-day' | 'random';
+const TOP_NAV_KEYS: readonly TopNavTab[] = ['discover', 'on-this-day', 'random'];
 
 export const Header: React.FC<HeaderProps> = ({
   activeTab,
@@ -50,7 +50,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   const activeNavTab: TopNavTab | null = isRandomLoading
     ? 'random'
-    : activeTab === 'discover' || activeTab === 'on-this-day' || activeTab === 'saved'
+    : activeTab === 'discover' || activeTab === 'on-this-day'
     ? activeTab
     : null;
 
@@ -182,7 +182,7 @@ export const Header: React.FC<HeaderProps> = ({
                   {/* Draggable Sliding Active Pill Indicator */}
                   <div
                     aria-hidden="true"
-                    className="absolute top-0 bottom-0 rounded-full bg-white dark:bg-white/15 shadow-xs pointer-events-none"
+                    className="absolute top-0 bottom-0 rounded-full bg-black dark:bg-white shadow-sm pointer-events-none"
                     style={pillIndicatorStyle}
                   />
 
@@ -192,7 +192,7 @@ export const Header: React.FC<HeaderProps> = ({
                     onClick={() => onNavigate('discover')}
                     className={`relative z-10 whitespace-nowrap shrink-0 rounded-full px-2 sm:px-3 py-1.5 transition-colors duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 ${
                       visualKey === 'discover'
-                        ? 'text-black dark:text-white font-semibold'
+                        ? 'text-white dark:text-black font-semibold'
                         : 'hover:text-black dark:hover:text-white'
                     }`}
                   >
@@ -204,23 +204,11 @@ export const Header: React.FC<HeaderProps> = ({
                     onClick={() => onNavigate('on-this-day')}
                     className={`relative z-10 whitespace-nowrap shrink-0 rounded-full px-2 sm:px-3 py-1.5 transition-colors duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 ${
                       visualKey === 'on-this-day'
-                        ? 'text-black dark:text-white font-semibold'
+                        ? 'text-white dark:text-black font-semibold'
                         : 'hover:text-black dark:hover:text-white'
                     }`}
                   >
                     On This Day
-                  </button>
-                  <button
-                    ref={setItemRef('saved')}
-                    type="button"
-                    onClick={() => onNavigate('saved')}
-                    className={`relative z-10 whitespace-nowrap shrink-0 rounded-full px-2 sm:px-3 py-1.5 transition-colors duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 ${
-                      visualKey === 'saved'
-                        ? 'text-black dark:text-white font-semibold'
-                        : 'hover:text-black dark:hover:text-white'
-                    }`}
-                  >
-                    Saved
                   </button>
                   <button
                     ref={setItemRef('random')}
@@ -229,7 +217,7 @@ export const Header: React.FC<HeaderProps> = ({
                     disabled={isRandomLoading}
                     className={`relative z-10 whitespace-nowrap shrink-0 rounded-full px-2 sm:px-3 py-1.5 transition-colors duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 ${
                       visualKey === 'random'
-                        ? 'text-black dark:text-white font-semibold'
+                        ? 'text-white dark:text-black font-semibold'
                         : 'hover:text-black dark:hover:text-white'
                     } ${isRandomLoading ? 'opacity-65 animate-pulse' : ''}`}
                   >

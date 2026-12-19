@@ -2496,7 +2496,7 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
                                     <p className="text-xs font-semibold truncate">
                                       {person.displayName}
                                     </p>
-                                    <p className="text-[10px] font-mono text-neutral-500 dark:text-neutral-400 truncate">
+                                    <p className="text-[10px] text-neutral-500 dark:text-neutral-400 truncate">
                                       @{person.handle}
                                       {person.tag ? ` · ${person.tag}` : ''}
                                     </p>
@@ -3076,7 +3076,7 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
                             </div>
                             <div className="min-w-0">
                               <p className="text-xs font-semibold truncate">{viewer.displayName}</p>
-                              <p className="text-[10px] font-mono text-neutral-500 dark:text-neutral-400 truncate">
+                              <p className="text-[10px] text-neutral-500 dark:text-neutral-400 truncate">
                                 @{viewer.handle} · {formatStoryAgo(viewer.at)}
                               </p>
                             </div>

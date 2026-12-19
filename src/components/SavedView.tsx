@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
-import { ArrowRight, BookOpen, History, Library, Search, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRight, BookMarked, BookOpen, History, Search, Trash2 } from 'lucide-react';
+import { useLiquidHoldPhysics } from '../hooks/useLiquidHoldPhysics';
 import { HistoryArticleItem, SavedArticleItem } from '../types/wiki';
 import { cleanWikiText } from '../utils/text';
 import { DraggableSegmentedControl } from './DraggableSegmentedControl';
@@ -21,6 +22,24 @@ export const SavedView: React.FC<SavedViewProps> = ({
 }) => {
   const [tab, setTab] = useState<'bookmarks' | 'history'>('bookmarks');
   const [filterText, setFilterText] = useState('');
+  const librarySearchInputRef = useRef<HTMLInputElement>(null);
+  const librarySearchHold = useLiquidHoldPhysics({
+    baseScaleX: 1.18,
+    baseScaleY: 1.18,
+    maxStretchX: 0.45,
+    maxStretchY: 0.45,
+    holdDelayMs: 120,
+    dragEngageThreshold: 3,
+    suppressClickDragThreshold: 6,
+    captureOnHold: true,
+    liftShadow: false,
+  });
+
+  useEffect(() => {
+    if (librarySearchHold.held) {
+      librarySearchInputRef.current?.blur();
+    }
+  }, [librarySearchHold.held]);
 
   const q = filterText.trim().toLowerCase();
   const filteredSaved = saved.filter(
@@ -39,12 +58,12 @@ export const SavedView: React.FC<SavedViewProps> = ({
   const latestSaved = saved[0] || null;
 
   return (
-    <main className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 pt-20 sm:pt-24 pb-28 space-y-6">
+    <main className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 pt-[max(1rem,env(safe-area-inset-top))] sm:pt-6 pb-28 space-y-5">
       {/* Top Playlist Header Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="space-y-0.5">
+      <div className="flex flex-col items-center text-center gap-4">
+        <div className="space-y-0.5 flex flex-col items-center">
           <div className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-500 dark:text-neutral-400">
-            <Library className="w-3.5 h-3.5" />
+            <BookMarked className="w-3.5 h-3.5" />
             <span>Your Collection</span>
           </div>
           <h1 className="font-sans-ui text-2xl sm:text-3xl font-semibold tracking-tight text-neutral-900 dark:text-white">
@@ -52,7 +71,7 @@ export const SavedView: React.FC<SavedViewProps> = ({
           </h1>
         </div>
 
-        <div className="w-fit">
+        <div className="w-fit mx-auto">
           <DraggableSegmentedControl<'bookmarks' | 'history'>
             ariaLabel="Library view"
             value={tab}
@@ -108,7 +127,7 @@ export const SavedView: React.FC<SavedViewProps> = ({
               />
             ) : (
               <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-yellow-300/60 to-amber-500/40 dark:from-yellow-400/20 dark:to-neutral-800">
-                <Library className="w-8 h-8 text-neutral-800 dark:text-neutral-200" />
+                <BookMarked className="w-8 h-8 text-neutral-800 dark:text-neutral-200" />
               </div>
             )}
           </div>
@@ -140,23 +159,37 @@ export const SavedView: React.FC<SavedViewProps> = ({
       )}
 
       {/* Filter & Clear */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="relative w-full sm:max-w-xs">
-          <Search className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
-          <input
-            type="text"
-            value={filterText}
-            onChange={(e) => setFilterText(e.target.value)}
-            placeholder={`Search ${tab === 'bookmarks' ? 'saved books' : 'reading history'}…`}
-            className="folio-glass-subtle w-full pl-9 pr-4 py-2 rounded-full text-sm text-black dark:text-white placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-black/20 dark:focus:ring-white/20"
-          />
+      <div className="flex flex-col items-center gap-3">
+        <div className="px-3.5 pt-1 pb-1 flex justify-center w-full">
+          <div
+            {...librarySearchHold.handlers}
+            style={librarySearchHold.style}
+            onDragStart={(e) => e.preventDefault()}
+            className={`relative w-full max-w-[240px] rounded-full touch-none ${
+              librarySearchHold.lifting ? 'z-30' : 'z-10'
+            } ${librarySearchHold.held ? 'folio-no-select select-none' : ''}`}
+          >
+            <Search className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
+            <input
+              ref={librarySearchInputRef}
+              type="text"
+              value={filterText}
+              onChange={(e) => setFilterText(e.target.value)}
+              onDragStart={(e) => e.preventDefault()}
+              draggable={false}
+              placeholder={tab === 'bookmarks' ? 'Search Library' : 'Search History'}
+              className={`folio-glass-subtle w-full rounded-full pl-9 pr-4 py-2 text-xs text-black dark:text-white placeholder:text-neutral-400 touch-none focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20 ${
+                librarySearchHold.held ? 'folio-no-select select-none pointer-events-none' : ''
+              }`}
+            />
+          </div>
         </div>
 
         {tab === 'history' && history.length > 0 && (
           <button
             type="button"
             onClick={onClearHistory}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-500 hover:text-red-600 dark:hover:text-red-400 transition-colors self-start sm:self-auto"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-500 hover:text-red-600 dark:hover:text-red-400 transition-colors"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>Clear reading history</span>
@@ -170,7 +203,7 @@ export const SavedView: React.FC<SavedViewProps> = ({
           {filteredSaved.length === 0 ? (
             <div className="folio-glass py-16 px-6 text-center space-y-2 rounded-3xl">
               <div className="mx-auto w-12 h-12 rounded-2xl bg-black/5 dark:bg-white/10 flex items-center justify-center text-neutral-500 dark:text-neutral-400">
-                <Library className="w-6 h-6" />
+                <BookMarked className="w-6 h-6" />
               </div>
               <p className="font-semibold text-base text-black dark:text-white">
                 {saved.length === 0 ? 'Your library is empty.' : 'No matching books found.'}
