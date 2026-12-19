@@ -34,15 +34,18 @@ import {
   getHandleProfile,
   makeChatId,
   markChatAsRead,
+  markChatReadReceipt,
   normalizeHandle,
   searchHandlesByPrefix,
   sendChatMessage,
   subscribeChatMessages,
   subscribeChatReactions,
+  subscribeChatReadReceipts,
   subscribeDeletedMessageIds,
   toggleMessageReaction,
   unfollowUser,
   type ChatReactionsMap,
+  type ChatReadReceiptsMap,
 } from '../services/social';
 import {
   encodeGifMessageText,
@@ -73,7 +76,7 @@ import {
   type PendingMediaAttachment,
 } from '../services/media';
 import type { GiphyGifItem } from '../services/giphy';
-import { useOnlineUsers } from '../services/presence';
+import { useOnlineUsers, useUserLastActive } from '../services/presence';
 import { useActiveStoryAuthorUids, useUnviewedStoryAuthorUids } from '../services/stories';
 import type { CallMode } from '../services/calls';
 import type {
@@ -171,6 +174,36 @@ function formatSimpleAgo(ms: number): string {
   }
   if (now.getFullYear() - d.getFullYear() === 1) return 'Last year';
   return String(d.getFullYear());
+}
+
+function formatActiveAgo(ms: number, nowMs: number): string {
+  const diff = Math.max(0, nowMs - ms);
+  const mins = Math.floor(diff / 60000);
+  if (mins < 1) return 'Active just now';
+  if (mins < 60) return `Active ${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `Active ${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 30) return `Active ${days}d ago`;
+  const months = Math.floor(days / 30);
+  if (months < 12) return `Active ${months}mo ago`;
+  const years = Math.floor(days / 365);
+  return `Active ${years}y ago`;
+}
+
+function formatSeenAgo(ms: number, nowMs: number): string {
+  const diff = Math.max(0, nowMs - ms);
+  const mins = Math.floor(diff / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 30) return `${days} ${days === 1 ? 'day' : 'days'} ago`;
+  const months = Math.floor(days / 30);
+  if (months < 12) return `${months} ${months === 1 ? 'month' : 'months'} ago`;
+  const years = Math.floor(days / 365);
+  return `${years} ${years === 1 ? 'year' : 'years'} ago`;
 }
 
 function formatTinyClock(ms: number): string {
@@ -1174,6 +1207,16 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [optimisticMessages, setOptimisticMessages] = useState<ChatMessage[]>([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
+  const [readReceiptsMap, setReadReceiptsMap] = useState<ChatReadReceiptsMap>({});
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+  const lastMarkedReadRef = useRef<string>('');
+  const isSelectedPeerOnline = Boolean(
+    selectedPeer && selectedPeer.uid !== profile.uid && onlineUids.has(selectedPeer.uid)
+  );
+  const peerLastActiveRaw = useUserLastActive(
+    selectedPeer && selectedPeer.uid !== profile.uid ? selectedPeer.uid : null,
+    isSelectedPeerOnline
+  );
 
   const [searchQuery, setSearchQuery] = useState('');
   const [directoryResults, setDirectoryResults] = useState<HandleProfile[]>([]);
@@ -1691,14 +1734,19 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
     return () => unsub();
   }, [activeChatId, activeThreadExists]);
 
-  // Subscribe to per-message reactions, deletions, view counts, and media broadcasts for this chat thread
+  // Subscribe to per-message reactions, deletions, view counts, read receipts, and media broadcasts for this chat thread
   useEffect(() => {
     if (!activeChatId) {
       setReactionsMap({});
       setDeletedMessageIds(new Set());
       setMediaViewsMap({});
+      setReadReceiptsMap({});
+      lastMarkedReadRef.current = '';
       return;
     }
+    setNowTick(Date.now());
+    const tickInterval = window.setInterval(() => setNowTick(Date.now()), 15_000);
+    const peerUid = selectedPeer && selectedPeer.uid !== profile.uid ? selectedPeer.uid : '';
     const unsubReactions = subscribeChatReactions(activeChatId, setReactionsMap);
     const unsubDeleted = subscribeDeletedMessageIds(
       activeChatId,
@@ -1706,14 +1754,19 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
       setDeletedMessageIds
     );
     const unsubViews = subscribeMediaViewCounts(activeChatId, profile.uid, setMediaViewsMap);
+    const unsubReceipts = peerUid
+      ? subscribeChatReadReceipts(activeChatId, peerUid, setReadReceiptsMap)
+      : () => {};
     const unsubMedia = subscribeChatMedia(activeChatId);
     return () => {
+      window.clearInterval(tickInterval);
       unsubReactions();
       unsubDeleted();
       unsubViews();
+      unsubReceipts();
       unsubMedia();
     };
-  }, [activeChatId, profile.uid]);
+  }, [activeChatId, profile.uid, selectedPeer?.uid]);
 
   // Close overlays on Escape & navigate gallery with Arrow keys
   useEffect(() => {
@@ -2299,6 +2352,65 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
       (msg) => !deletedMessageIds.has(msg.id)
     );
   }, [messages, optimisticMessages, deletedMessageIds]);
+
+  const peerReceipt = useMemo(() => {
+    if (!selectedPeer || selectedPeer.uid === profile.uid) return null;
+    return readReceiptsMap[selectedPeer.uid] || null;
+  }, [readReceiptsMap, selectedPeer, profile.uid]);
+
+  const lastSeenOutgoingMsgId = useMemo(() => {
+    if (!peerReceipt || !selectedPeer || selectedPeer.uid === profile.uid) return null;
+    for (let i = displayedMessages.length - 1; i >= 0; i--) {
+      const m = displayedMessages[i];
+      if (m.senderUid !== profile.uid) continue;
+      if (m.id.startsWith('temp_')) continue;
+      if (
+        (peerReceipt.lastReadMessageId && m.id === peerReceipt.lastReadMessageId) ||
+        m.createdAt <= peerReceipt.lastReadAt
+      ) {
+        return m.id;
+      }
+    }
+    return null;
+  }, [displayedMessages, peerReceipt, selectedPeer, profile.uid]);
+
+  const peerLastActiveLabel = useMemo(() => {
+    if (!selectedPeer || selectedPeer.uid === profile.uid || isSelectedPeerOnline) return '';
+    if (!peerLastActiveRaw || peerLastActiveRaw <= 0) return '';
+    return formatActiveAgo(peerLastActiveRaw, nowTick);
+  }, [selectedPeer, isSelectedPeerOnline, peerLastActiveRaw, nowTick]);
+
+  // Broadcast/persist my read receipt only while tab is visibly active on the thread
+  useEffect(() => {
+    if (!activeChatId || !selectedPeer || selectedPeer.uid === profile.uid) return;
+    let latestPeerMsgId = '';
+    for (let i = displayedMessages.length - 1; i >= 0; i--) {
+      const m = displayedMessages[i];
+      if (m.senderUid === selectedPeer.uid && !m.id.startsWith('temp_')) {
+        latestPeerMsgId = m.id;
+        break;
+      }
+    }
+    const key = `${activeChatId}:${latestPeerMsgId}`;
+    const sendIfVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (!latestPeerMsgId && activeThread?.unreadByUid !== profile.uid) return;
+      if (lastMarkedReadRef.current === key) return;
+      lastMarkedReadRef.current = key;
+      void markChatReadReceipt({
+        chatId: activeChatId,
+        myUid: profile.uid,
+        lastReadMessageId: latestPeerMsgId || undefined,
+      });
+    };
+    sendIfVisible();
+    window.addEventListener('focus', sendIfVisible);
+    document.addEventListener('visibilitychange', sendIfVisible);
+    return () => {
+      window.removeEventListener('focus', sendIfVisible);
+      document.removeEventListener('visibilitychange', sendIfVisible);
+    };
+  }, [activeChatId, selectedPeer, profile.uid, displayedMessages, activeThread?.unreadByUid]);
 
   const messageByIdMap = useMemo(() => {
     const map = new Map<string, ChatMessage>();
@@ -2916,7 +3028,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
 
   return (
     <main
-      aria-label="Folio Chat"
+      aria-label="Blinga Pages Chat"
       style={
         viewportBox
           ? { top: `${viewportBox.top}px`, height: `${viewportBox.height}px`, bottom: 'auto' }
@@ -3095,7 +3207,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                 <p className="px-3 py-3 text-xs text-neutral-500 dark:text-neutral-400 text-center">
                   {searchQuery.trim()
                     ? `No reader found for "@${normalizeHandle(searchQuery)}".`
-                    : 'Share your @handle with friends so they can join Folio, follow you, and chat!'}
+                    : 'Share your @handle with friends so they can join Blinga Pages, follow you, and chat!'}
                 </p>
               ) : (
                 directoryResults.map((user) => {
@@ -3177,7 +3289,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
               {/* Thread Header */}
               <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex justify-center px-3 sm:px-5 pt-[max(0.5rem,env(safe-area-inset-top))]">
                 {selectionMode ? (
-                  <div className="pointer-events-auto relative w-fit max-w-full rounded-full p-1 flex items-center gap-2">
+                  <div className="pointer-events-auto relative w-fit max-w-full rounded-full p-1.5 flex items-center gap-2.5">
                     <div
                       aria-hidden="true"
                       className="pointer-events-none absolute inset-0 z-0 rounded-full folio-glass"
@@ -3191,13 +3303,13 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                         exitSelectionMode();
                       }}
                       aria-label="Cancel selection"
-                      className={`folio-glass-yellow relative touch-none select-none w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                      className={`folio-glass-yellow relative touch-none select-none w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
                         cancelSelectHold.lifting ? 'z-30' : 'z-10'
                       }`}
                     >
-                      <X className="w-3.5 h-3.5 pointer-events-none" />
+                      <X className="w-4 h-4 pointer-events-none" />
                     </button>
-                    <p className="relative z-10 text-[13px] font-semibold text-black dark:text-white truncate tabular-nums whitespace-nowrap">
+                    <p className="relative z-10 text-[13.5px] font-semibold text-black dark:text-white truncate tabular-nums whitespace-nowrap">
                       {selectedMessagesList.length} selected
                     </p>
                     <button
@@ -3209,7 +3321,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                           setSelectedMessageIds(new Set(displayedMessages.map((m) => m.id)));
                         }
                       }}
-                      className="relative z-10 px-2.5 py-1 rounded-full text-[11px] font-medium text-neutral-800 dark:text-neutral-100 bg-black/[0.06] dark:bg-white/[0.1] hover:bg-black/[0.1] dark:hover:bg-white/[0.16] shrink-0 active:scale-95 transition whitespace-nowrap"
+                      className="relative z-10 px-3 py-1.5 rounded-full text-[11px] font-medium text-neutral-800 dark:text-neutral-100 bg-black/[0.06] dark:bg-white/[0.1] hover:bg-black/[0.1] dark:hover:bg-white/[0.16] shrink-0 active:scale-95 transition whitespace-nowrap"
                     >
                       {selectedMessagesList.length === displayedMessages.length
                         ? 'Clear'
@@ -3217,7 +3329,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                     </button>
                   </div>
                 ) : (
-                  <div className="pointer-events-auto relative w-fit max-w-full rounded-full p-1 flex items-center gap-1.5">
+                  <div className="pointer-events-auto relative w-fit max-w-full rounded-full p-1.5 flex items-center gap-2.5">
                     <div
                       aria-hidden="true"
                       className="pointer-events-none absolute inset-0 z-0 rounded-full folio-glass"
@@ -3234,14 +3346,14 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                       }}
                       style={backHold.style}
                       aria-label="Back to chats"
-                      className={`folio-glass-yellow relative touch-none select-none w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                      className={`folio-glass-yellow relative touch-none select-none w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
                         backHold.lifting ? 'z-30' : 'z-10'
                       }`}
                     >
-                      <ArrowLeft className="w-3.5 h-3.5 pointer-events-none" />
+                      <ArrowLeft className="w-4 h-4 pointer-events-none" />
                     </button>
 
-                    <div className="relative z-10 flex items-center gap-1.5 min-w-0">
+                    <div className="relative z-10 flex items-center gap-2 min-w-0">
                       <button
                         type="button"
                         {...(selectedPeer.uid !== profile.uid
@@ -3285,14 +3397,14 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                             name={selectedPeer.displayName}
                             avatarColor={selectedPeer.avatarColor}
                             avatarUrl={selectedPeer.avatarUrl}
-                            className="w-8 h-8"
-                            textClassName="text-[11px] font-semibold"
+                            className="w-9 h-9"
+                            textClassName="text-xs font-semibold"
                           />
                         </div>
                         {selectedPeer.uid !== profile.uid && onlineUids.has(selectedPeer.uid) && (
                           <span
                             aria-label="Online"
-                            className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-yellow-400 ring-[1.5px] ring-white/90 dark:ring-zinc-900/90"
+                            className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-yellow-400 ring-[1.5px] ring-white/90 dark:ring-zinc-900/90"
                           />
                         )}
                       </button>
@@ -3312,19 +3424,24 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                           }
                         }}
                         className={`min-w-0 text-left ${
-                          hasHeaderCallButtons ? 'pr-1' : 'pr-2'
+                          hasHeaderCallButtons ? 'pr-2' : 'pr-3'
                         } ${
                           selectedPeer.uid !== profile.uid ? 'hover:opacity-75 cursor-pointer' : 'cursor-default'
                         }`}
                       >
-                        <p className="text-[13px] font-semibold leading-none text-black dark:text-white truncate whitespace-nowrap">
+                        <p className="text-[13.5px] font-semibold leading-none text-black dark:text-white truncate whitespace-nowrap">
                           {selectedPeer.displayName}
                         </p>
+                        {peerLastActiveLabel && (
+                          <p className="mt-1 text-[10.5px] leading-none text-neutral-500 dark:text-neutral-400 truncate whitespace-nowrap">
+                            {peerLastActiveLabel}
+                          </p>
+                        )}
                       </button>
                     </div>
 
                     {hasHeaderCallButtons && onStartCall && (
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           {...audioCallHold.handlers}
@@ -3334,11 +3451,11 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                             onStartCall(selectedPeer, 'audio');
                           }}
                           aria-label={`Audio call ${selectedPeer.displayName}`}
-                          className={`folio-glass-yellow relative touch-none select-none w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                          className={`folio-glass-yellow relative touch-none select-none w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
                             audioCallHold.lifting ? 'z-30' : 'z-10'
                           }`}
                         >
-                          <Phone className="w-3.5 h-3.5 pointer-events-none" />
+                          <Phone className="w-4 h-4 pointer-events-none" />
                         </button>
                         <button
                           type="button"
@@ -3349,11 +3466,11 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                             onStartCall(selectedPeer, 'video');
                           }}
                           aria-label={`Video call ${selectedPeer.displayName}`}
-                          className={`folio-glass-yellow relative touch-none select-none w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                          className={`folio-glass-yellow relative touch-none select-none w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
                             videoCallHold.lifting ? 'z-30' : 'z-10'
                           }`}
                         >
-                          <Video className="w-3.5 h-3.5 pointer-events-none" />
+                          <Video className="w-4 h-4 pointer-events-none" />
                         </button>
                       </div>
                     )}
@@ -3370,7 +3487,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                 }}
                 className="relative z-0 isolate [contain:paint] flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col px-4 bg-white dark:bg-[#0B0B0B] transition-[padding-bottom] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
                 style={{
-                  paddingTop: 'calc(3.8rem + env(safe-area-inset-top))',
+                  paddingTop: 'calc(4.35rem + env(safe-area-inset-top))',
                   paddingBottom: selectionMode
                     ? `calc(4.75rem + env(safe-area-inset-bottom))`
                     : `calc(${
@@ -3847,7 +3964,15 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                               </div>
                             )}
 
-                              {isLast ? (
+                              {isMine && msg.id === lastSeenOutgoingMsgId && peerReceipt ? (
+                                <span
+                                  className={`text-[10px] text-neutral-400 mt-1 tabular-nums ${
+                                    isMine ? 'pr-3.5 pl-1' : 'px-1'
+                                  }`}
+                                >
+                                  {`Seen ${formatSeenAgo(peerReceipt.lastReadAt, nowTick)}`}
+                                </span>
+                              ) : isLast ? (
                                 <span
                                   className={`text-[10px] text-neutral-400 mt-1 tabular-nums ${
                                     isMine ? 'pr-3.5 pl-1' : 'px-1'

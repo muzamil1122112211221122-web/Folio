@@ -13,24 +13,87 @@ import type { HandleProfile, UserProfile } from '../types/social';
 export type CallMode = 'audio' | 'video';
 export type CallState = 'idle' | 'outgoing' | 'incoming' | 'connecting' | 'connected';
 
-const ICE_SERVERS: RTCConfiguration = {
-  iceServers: [
+function buildIceConfiguration(): RTCConfiguration {
+  const iceServers: RTCIceServer[] = [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
-  ],
-};
+    { urls: 'stun:stun2.l.google.com:19302' },
+  ];
+
+  const turnUrlsRaw = String(import.meta.env.VITE_TURN_URLS || '').trim();
+  if (turnUrlsRaw) {
+    const urls = turnUrlsRaw
+      .split(',')
+      .map((u) => u.trim())
+      .filter(Boolean);
+    if (urls.length > 0) {
+      const turnEntry: RTCIceServer = { urls };
+      const username = String(import.meta.env.VITE_TURN_USERNAME || '').trim();
+      const credential = String(import.meta.env.VITE_TURN_CREDENTIAL || '').trim();
+      if (username) turnEntry.username = username;
+      if (credential) turnEntry.credential = credential;
+      iceServers.push(turnEntry);
+    }
+  }
+
+  return {
+    iceServers,
+    iceCandidatePoolSize: 4,
+  };
+}
+
+const ICE_SERVERS: RTCConfiguration = buildIceConfiguration();
+const RING_TIMEOUT_MS = 45_000;
+const DISCONNECT_GRACE_MS = 8_000;
+const OUTBOUND_IDLE_CLEANUP_MS = 30_000;
 
 function callChannelName(uid: string): string {
   return `folio_calls_inbox_${uid}`;
 }
 
-async function sendToUserInbox(
-  targetUid: string,
-  event: string,
-  payload: Record<string, unknown>
-): Promise<void> {
-  const ch = supabase.channel(callChannelName(targetUid));
-  await new Promise<void>((resolve) => {
+interface OutboundEntry {
+  channel: RealtimeChannel;
+  ready: Promise<void>;
+  idleTimer: number | null;
+}
+
+const outboundChannels = new Map<string, OutboundEntry>();
+
+function releaseOutboundChannel(targetUid: string, immediate = false): void {
+  const entry = outboundChannels.get(targetUid);
+  if (!entry) return;
+  if (entry.idleTimer !== null) {
+    window.clearTimeout(entry.idleTimer);
+    entry.idleTimer = null;
+  }
+  const destroy = () => {
+    if (outboundChannels.get(targetUid) !== entry) return;
+    outboundChannels.delete(targetUid);
+    void supabase.removeChannel(entry.channel);
+  };
+  if (immediate) {
+    destroy();
+  } else {
+    entry.idleTimer = window.setTimeout(destroy, OUTBOUND_IDLE_CLEANUP_MS);
+  }
+}
+
+function getOrCreateOutboundEntry(targetUid: string): OutboundEntry {
+  const existing = outboundChannels.get(targetUid);
+  if (existing) {
+    const state = (existing.channel as unknown as { state?: string }).state;
+    if (state !== 'closed' && state !== 'errored') {
+      if (existing.idleTimer !== null) {
+        window.clearTimeout(existing.idleTimer);
+        existing.idleTimer = null;
+      }
+      return existing;
+    }
+    releaseOutboundChannel(targetUid, true);
+  }
+
+  const channel = supabase.channel(callChannelName(targetUid));
+  const ready = new Promise<void>((resolve) => {
     let settled = false;
     const finish = () => {
       if (!settled) {
@@ -38,18 +101,44 @@ async function sendToUserInbox(
         resolve();
       }
     };
-    ch.subscribe((status) => {
-      if (status === 'SUBSCRIBED') finish();
+    channel.subscribe((status) => {
+      if (status === 'SUBSCRIBED' || status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        finish();
+      }
     });
-    window.setTimeout(finish, 2000);
+    window.setTimeout(finish, 2500);
   });
+
+  const entry: OutboundEntry = { channel, ready, idleTimer: null };
+  outboundChannels.set(targetUid, entry);
+  return entry;
+}
+
+async function sendToUserInbox(
+  targetUid: string,
+  event: string,
+  payload: Record<string, unknown>
+): Promise<void> {
+  if (!targetUid) return;
+  const entry = getOrCreateOutboundEntry(targetUid);
+  await entry.ready;
   try {
-    await ch.send({ type: 'broadcast', event, payload });
+    await entry.channel.send({ type: 'broadcast', event, payload });
   } finally {
-    window.setTimeout(() => {
-      void supabase.removeChannel(ch);
-    }, 500);
+    // Keep the channel warm briefly to reuse across rapid ICE candidates
+    releaseOutboundChannel(targetUid, false);
   }
+}
+
+function stopMediaStream(stream: MediaStream | null): void {
+  if (!stream) return;
+  stream.getTracks().forEach((t) => {
+    try {
+      t.stop();
+    } catch {
+      // Ignore
+    }
+  });
 }
 
 interface AcquiredMediaResult {
@@ -106,6 +195,8 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
   } | null>(null);
   const bufferedIceRef = useRef<RTCIceCandidateInit[]>([]);
   const ringTimeoutRef = useRef<number | null>(null);
+  const disconnectTimeoutRef = useRef<number | null>(null);
+  const iceRestartAttemptedRef = useRef(false);
   const soundEnabledRef = useRef(soundEnabled);
   const ringStopRef = useRef<(() => void) | null>(null);
   const ringKindRef = useRef<'outgoing' | 'incoming' | null>(null);
@@ -114,6 +205,20 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
   callStateRef.current = callState;
   callModeRef.current = callMode;
   remotePeerRef.current = remotePeer;
+
+  const clearRingTimeout = useCallback(() => {
+    if (ringTimeoutRef.current !== null) {
+      window.clearTimeout(ringTimeoutRef.current);
+      ringTimeoutRef.current = null;
+    }
+  }, []);
+
+  const clearDisconnectTimeout = useCallback(() => {
+    if (disconnectTimeoutRef.current !== null) {
+      window.clearTimeout(disconnectTimeoutRef.current);
+      disconnectTimeoutRef.current = null;
+    }
+  }, []);
 
   const syncRingAudio = useCallback((kind: 'outgoing' | 'incoming' | null) => {
     const effectiveKind = soundEnabledRef.current ? kind : null;
@@ -134,31 +239,25 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
 
   const cleanupMediaAndPc = useCallback(() => {
     syncRingAudio(null);
-    if (ringTimeoutRef.current !== null) {
-      window.clearTimeout(ringTimeoutRef.current);
-      ringTimeoutRef.current = null;
-    }
+    clearRingTimeout();
+    clearDisconnectTimeout();
+    iceRestartAttemptedRef.current = false;
+
+    const peerUid = remotePeerRef.current?.uid;
     if (pcRef.current) {
       try {
         pcRef.current.onicecandidate = null;
         pcRef.current.ontrack = null;
         pcRef.current.onconnectionstatechange = null;
+        pcRef.current.oniceconnectionstatechange = null;
         pcRef.current.close();
       } catch {
         // Ignore
       }
       pcRef.current = null;
     }
-    if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach((t) => {
-        try {
-          t.stop();
-        } catch {
-          // Ignore
-        }
-      });
-      localStreamRef.current = null;
-    }
+    stopMediaStream(localStreamRef.current);
+    localStreamRef.current = null;
     setLocalStream(null);
     setRemoteStream(null);
     setMicMuted(false);
@@ -168,10 +267,15 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
     bufferedIceRef.current = [];
     pendingOfferRef.current = null;
     callIdRef.current = null;
-  }, [syncRingAudio]);
+    if (peerUid) {
+      releaseOutboundChannel(peerUid, false);
+    }
+  }, [syncRingAudio, clearRingTimeout, clearDisconnectTimeout]);
 
   const resetToIdle = useCallback(() => {
     cleanupMediaAndPc();
+    remotePeerRef.current = null;
+    callStateRef.current = 'idle';
     setRemotePeer(null);
     setCallState('idle');
   }, [cleanupMediaAndPc]);
@@ -244,6 +348,7 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
     (targetUid: string, callId: string, stream: MediaStream, mode: CallMode, isOfferer: boolean) => {
       const pc = new RTCPeerConnection(ICE_SERVERS);
       pcRef.current = pc;
+      iceRestartAttemptedRef.current = false;
 
       const audioTracks = stream.getAudioTracks();
       const videoTracks = stream.getVideoTracks();
@@ -264,6 +369,61 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
       const incomingMedia = new MediaStream();
       setRemoteStream(incomingMedia);
 
+      const markConnected = () => {
+        if (callIdRef.current !== callId || pcRef.current !== pc) return;
+        clearRingTimeout();
+        clearDisconnectTimeout();
+        iceRestartAttemptedRef.current = false;
+        syncRingAudio(null);
+        callStateRef.current = 'connected';
+        setCallState('connected');
+      };
+
+      const handleDisconnectGrace = () => {
+        if (callIdRef.current !== callId || pcRef.current !== pc) return;
+        if (disconnectTimeoutRef.current !== null) return;
+
+        // Attempt a single silent ICE restart for transient network switches
+        if (!iceRestartAttemptedRef.current && profile?.uid && pc.signalingState === 'stable') {
+          iceRestartAttemptedRef.current = true;
+          try {
+            if (typeof pc.restartIce === 'function') {
+              pc.restartIce();
+            }
+            if (isOfferer) {
+              void pc
+                .createOffer({ iceRestart: true })
+                .then(async (offer) => {
+                  if (callIdRef.current !== callId || pcRef.current !== pc) return;
+                  await pc.setLocalDescription(offer);
+                  await sendToUserInbox(targetUid, 'call_renegotiate', {
+                    callId,
+                    fromUid: profile.uid,
+                    sdp: pc.localDescription?.toJSON() || offer,
+                  });
+                })
+                .catch(() => {});
+            }
+          } catch {
+            // Grace timer below handles hard disconnect fallback
+          }
+        }
+
+        disconnectTimeoutRef.current = window.setTimeout(() => {
+          disconnectTimeoutRef.current = null;
+          if (callIdRef.current !== callId || pcRef.current !== pc) return;
+          if (
+            pc.connectionState === 'disconnected' ||
+            pc.connectionState === 'failed' ||
+            pc.iceConnectionState === 'disconnected' ||
+            pc.iceConnectionState === 'failed'
+          ) {
+            setErrorMsg('Connection lost.');
+            resetToIdle();
+          }
+        }, DISCONNECT_GRACE_MS);
+      };
+
       pc.ontrack = (ev) => {
         if (ev.streams && ev.streams[0]) {
           setRemoteStream(new MediaStream(ev.streams[0].getTracks()));
@@ -274,7 +434,7 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
       };
 
       pc.onicecandidate = (ev) => {
-        if (ev.candidate) {
+        if (ev.candidate && callIdRef.current === callId) {
           void sendToUserInbox(targetUid, 'call_ice', {
             callId,
             candidate: ev.candidate.toJSON(),
@@ -283,24 +443,36 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
       };
 
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'connected') {
-          setCallState('connected');
-          if (ringTimeoutRef.current !== null) {
-            window.clearTimeout(ringTimeoutRef.current);
-            ringTimeoutRef.current = null;
-          }
-        } else if (
-          pc.connectionState === 'failed' ||
-          pc.connectionState === 'disconnected' ||
-          pc.connectionState === 'closed'
-        ) {
+        if (callIdRef.current !== callId || pcRef.current !== pc) return;
+        const st = pc.connectionState;
+        if (st === 'connected') {
+          markConnected();
+        } else if (st === 'disconnected') {
+          handleDisconnectGrace();
+        } else if (st === 'failed') {
+          setErrorMsg('Call connection failed.');
+          resetToIdle();
+        } else if (st === 'closed') {
+          resetToIdle();
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        if (callIdRef.current !== callId || pcRef.current !== pc) return;
+        const ist = pc.iceConnectionState;
+        if (ist === 'connected' || ist === 'completed') {
+          markConnected();
+        } else if (ist === 'disconnected') {
+          handleDisconnectGrace();
+        } else if (ist === 'failed') {
+          setErrorMsg('Call connection failed.');
           resetToIdle();
         }
       };
 
       return pc;
     },
-    [resetToIdle]
+    [resetToIdle, clearRingTimeout, clearDisconnectTimeout, syncRingAudio, profile?.uid]
   );
 
   // Outgoing ringback & incoming ringtone while ringing
@@ -356,30 +528,57 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
           return;
         }
 
-        callIdRef.current = p.callId;
+        const incomingCallId = p.callId;
+        callIdRef.current = incomingCallId;
         bufferedIceRef.current = [];
         pendingOfferRef.current = {
-          callId: p.callId,
+          callId: incomingCallId,
           mode: p.mode === 'video' ? 'video' : 'audio',
           fromPeer: p.fromPeer,
           sdp: p.sdp,
         };
+        remotePeerRef.current = p.fromPeer;
+        callStateRef.current = 'incoming';
         setCallMode(p.mode === 'video' ? 'video' : 'audio');
         setRemotePeer(p.fromPeer);
         setCallState('incoming');
         setErrorMsg(null);
         void fetchProfileMeta(p.fromPeer.uid);
+
+        // Auto-stop ringing if caller disappears without sending call_end
+        clearRingTimeout();
+        ringTimeoutRef.current = window.setTimeout(() => {
+          if (callIdRef.current === incomingCallId && callStateRef.current === 'incoming') {
+            resetToIdle();
+          }
+        }, RING_TIMEOUT_MS);
       })
       .on('broadcast', { event: 'call_answer' }, async ({ payload }) => {
         const p = payload as { callId?: string; sdp?: RTCSessionDescriptionInit };
-        if (!p?.callId || p.callId !== callIdRef.current || !p.sdp || !pcRef.current) return;
+        const pc = pcRef.current;
+        if (!p?.callId || p.callId !== callIdRef.current || !p.sdp || !pc) return;
+        if (pc.signalingState !== 'have-local-offer') return;
+
         try {
-          await pcRef.current.setRemoteDescription(new RTCSessionDescription(p.sdp));
+          await pc.setRemoteDescription(new RTCSessionDescription(p.sdp));
           for (const cand of bufferedIceRef.current) {
-            await pcRef.current.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+            await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
           }
           bufferedIceRef.current = [];
-          setCallState('connected');
+          clearRingTimeout();
+          syncRingAudio(null);
+          // Only move to connecting until WebRTC actually establishes media connection
+          if (
+            pc.connectionState === 'connected' ||
+            pc.iceConnectionState === 'connected' ||
+            pc.iceConnectionState === 'completed'
+          ) {
+            callStateRef.current = 'connected';
+            setCallState('connected');
+          } else if (callStateRef.current !== 'connected') {
+            callStateRef.current = 'connecting';
+            setCallState('connecting');
+          }
         } catch {
           setErrorMsg('Call connection failed.');
           resetToIdle();
@@ -387,20 +586,29 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
       })
       .on('broadcast', { event: 'call_renegotiate' }, async ({ payload }) => {
         const p = payload as { callId?: string; sdp?: RTCSessionDescriptionInit; fromUid?: string };
-        if (!p?.callId || p.callId !== callIdRef.current || !p.sdp || !pcRef.current) return;
+        const pc = pcRef.current;
+        if (!p?.callId || p.callId !== callIdRef.current || !p.sdp || !pc) return;
         try {
-          await pcRef.current.setRemoteDescription(new RTCSessionDescription(p.sdp));
-          const answer = await pcRef.current.createAnswer();
-          await pcRef.current.setLocalDescription(answer);
+          // Handle glare cleanly by rolling back any colliding local offer
+          if (pc.signalingState !== 'stable') {
+            await pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
+          }
+          await pc.setRemoteDescription(new RTCSessionDescription(p.sdp));
+          for (const cand of bufferedIceRef.current) {
+            await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+          }
+          bufferedIceRef.current = [];
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
           const targetUid = p.fromUid || remotePeerRef.current?.uid;
           if (targetUid) {
             await sendToUserInbox(targetUid, 'call_answer', {
               callId: p.callId,
-              sdp: pcRef.current.localDescription?.toJSON() || answer,
+              sdp: pc.localDescription?.toJSON() || answer,
             });
           }
         } catch {
-          // Ignore renegotiation conflict
+          // Ignore transient renegotiation conflict
         }
       })
       .on('broadcast', { event: 'call_ice' }, async ({ payload }) => {
@@ -436,7 +644,7 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
       }
       resetToIdle();
     };
-  }, [profile?.uid, resetToIdle]);
+  }, [profile?.uid, resetToIdle, clearRingTimeout, syncRingAudio]);
 
   const startCall = useCallback(
     async (peer: HandleProfile, mode: CallMode) => {
@@ -448,17 +656,23 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
       const callId = `call_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
       callIdRef.current = callId;
       bufferedIceRef.current = [];
+      remotePeerRef.current = peer;
+      callStateRef.current = 'outgoing';
       setCallMode(mode);
       setRemotePeer(peer);
-      callStateRef.current = 'outgoing';
       setCallState('outgoing');
       void fetchProfileMeta(peer.uid);
 
       try {
         const acquired = await acquireMedia(mode);
-        if (callStateRef.current === 'outgoing' && callIdRef.current === callId) {
-          resumeActiveCallRingSound();
+
+        // Guard against user cancelling while waiting for mic/camera permission
+        if (callIdRef.current !== callId || callStateRef.current !== 'outgoing') {
+          stopMediaStream(acquired.stream);
+          return;
         }
+
+        resumeActiveCallRingSound();
         localStreamRef.current = acquired.stream;
         setLocalStream(acquired.stream);
         setMediaWarning(acquired.warning);
@@ -467,7 +681,13 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
 
         const pc = createPeerConnection(peer.uid, callId, acquired.stream, mode, true);
         const offer = await pc.createOffer();
+        if (callIdRef.current !== callId || pcRef.current !== pc) {
+          return;
+        }
         await pc.setLocalDescription(offer);
+        if (callIdRef.current !== callId || pcRef.current !== pc) {
+          return;
+        }
 
         await sendToUserInbox(peer.uid, 'call_offer', {
           callId,
@@ -484,33 +704,46 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
           sdp: pc.localDescription?.toJSON() || offer,
         });
 
+        clearRingTimeout();
         ringTimeoutRef.current = window.setTimeout(() => {
           if (callIdRef.current === callId && callStateRef.current === 'outgoing') {
             setErrorMsg('No answer.');
             void sendToUserInbox(peer.uid, 'call_end', { callId, reason: 'missed' });
             resetToIdle();
           }
-        }, 45_000);
+        }, RING_TIMEOUT_MS);
       } catch (err) {
-        setErrorMsg(
-          err instanceof Error ? err.message : 'Could not place call right now.'
-        );
-        resetToIdle();
+        if (callIdRef.current === callId) {
+          setErrorMsg(
+            err instanceof Error ? err.message : 'Could not place call right now.'
+          );
+          resetToIdle();
+        }
       }
     },
-    [profile, acquireMedia, createPeerConnection, resetToIdle, syncRingAudio]
+    [profile, acquireMedia, createPeerConnection, resetToIdle, syncRingAudio, clearRingTimeout]
   );
 
   const acceptCall = useCallback(async () => {
     const pending = pendingOfferRef.current;
     if (!pending) return;
+    const activeCallId = pending.callId;
+    clearRingTimeout();
     unlockCallAudio();
     syncRingAudio(null);
+    callStateRef.current = 'connecting';
     setCallState('connecting');
     setErrorMsg(null);
     setMediaWarning(null);
     try {
       const acquired = await acquireMedia(pending.mode);
+
+      // Guard against caller ending or user cancelling while mic/cam prompt was open
+      if (callIdRef.current !== activeCallId || callStateRef.current !== 'connecting') {
+        stopMediaStream(acquired.stream);
+        return;
+      }
+
       localStreamRef.current = acquired.stream;
       setLocalStream(acquired.stream);
       setMediaWarning(acquired.warning);
@@ -525,29 +758,45 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
         false
       );
       await pc.setRemoteDescription(new RTCSessionDescription(pending.sdp));
+      if (callIdRef.current !== activeCallId || pcRef.current !== pc) return;
+
       for (const cand of bufferedIceRef.current) {
         await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
       }
       bufferedIceRef.current = [];
 
       const answer = await pc.createAnswer();
+      if (callIdRef.current !== activeCallId || pcRef.current !== pc) return;
       await pc.setLocalDescription(answer);
+      if (callIdRef.current !== activeCallId || pcRef.current !== pc) return;
+
       await sendToUserInbox(pending.fromPeer.uid, 'call_answer', {
         callId: pending.callId,
         sdp: pc.localDescription?.toJSON() || answer,
       });
-      setCallState('connected');
+
+      // Only transition to connected once WebRTC connection state reports connected/completed
+      if (
+        pc.connectionState === 'connected' ||
+        pc.iceConnectionState === 'connected' ||
+        pc.iceConnectionState === 'completed'
+      ) {
+        callStateRef.current = 'connected';
+        setCallState('connected');
+      }
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Could not connect call.'
-      );
-      await sendToUserInbox(pending.fromPeer.uid, 'call_end', {
-        callId: pending.callId,
-        reason: 'error',
-      });
-      resetToIdle();
+      if (callIdRef.current === activeCallId) {
+        setErrorMsg(
+          err instanceof Error ? err.message : 'Could not connect call.'
+        );
+        await sendToUserInbox(pending.fromPeer.uid, 'call_end', {
+          callId: pending.callId,
+          reason: 'error',
+        });
+        resetToIdle();
+      }
     }
-  }, [acquireMedia, createPeerConnection, resetToIdle]);
+  }, [acquireMedia, createPeerConnection, resetToIdle, syncRingAudio, clearRingTimeout]);
 
   const retryMedia = useCallback(async () => {
     const pc = pcRef.current;
@@ -556,20 +805,16 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
     if (!pc || !callId || !peerUid || !profile) return;
 
     const acquired = await acquireMedia(callModeRef.current);
+    if (callIdRef.current !== callId || pcRef.current !== pc) {
+      stopMediaStream(acquired.stream);
+      return;
+    }
     setMediaWarning(acquired.warning);
     if (!acquired.hasAudio && !acquired.hasVideo) {
       return;
     }
 
-    if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach((t) => {
-        try {
-          t.stop();
-        } catch {
-          // Ignore
-        }
-      });
-    }
+    stopMediaStream(localStreamRef.current);
     localStreamRef.current = acquired.stream;
     setLocalStream(acquired.stream);
     setMicMuted(!acquired.hasAudio);
@@ -586,7 +831,7 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
       }
     }
 
-    if (needsRenegotiate) {
+    if (needsRenegotiate && pc.signalingState === 'stable') {
       try {
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
@@ -605,19 +850,19 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
     const pending = pendingOfferRef.current;
     const targetUid = pending?.fromPeer.uid || remotePeerRef.current?.uid;
     const callId = pending?.callId || callIdRef.current;
+    resetToIdle();
     if (targetUid && callId) {
       await sendToUserInbox(targetUid, 'call_end', { callId, reason: 'declined' });
     }
-    resetToIdle();
   }, [resetToIdle]);
 
   const endCall = useCallback(async () => {
     const targetUid = remotePeerRef.current?.uid;
     const callId = callIdRef.current;
+    resetToIdle();
     if (targetUid && callId) {
       await sendToUserInbox(targetUid, 'call_end', { callId, reason: 'ended' });
     }
-    resetToIdle();
   }, [resetToIdle]);
 
   const toggleMic = useCallback(() => {

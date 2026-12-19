@@ -187,7 +187,7 @@ function DirectoryActionPillButton({
 
 interface PeopleViewProps {
   profile: UserProfile | null;
-  hasFirebaseAuth: boolean;
+  hasAuth: boolean;
   incomingRequests: FriendRequestItem[];
   outgoingRequests: FriendRequestItem[];
   followers: FollowEdgeItem[];
@@ -201,7 +201,7 @@ interface PeopleViewProps {
 
 export const PeopleView: React.FC<PeopleViewProps> = ({
   profile,
-  hasFirebaseAuth,
+  hasAuth,
   incomingRequests,
   outgoingRequests,
   followers,
@@ -347,7 +347,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
               Find friends by @handle
             </h1>
             <p className="text-sm text-neutral-500 dark:text-neutral-400">
-              {hasFirebaseAuth
+              {hasAuth
                 ? 'Claim your @handle to search accounts, send friend requests, and manage followers.'
                 : 'Log in or create a @handle account to search readers, send friend requests, follow, and chat.'}
             </p>
@@ -365,7 +365,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
               onClick={() => onOpenAuth('signup')}
               className="px-5 py-2.5 rounded-full text-xs sm:text-sm font-semibold bg-black text-white dark:bg-white dark:text-black active:scale-95 transition-all"
             >
-              {hasFirebaseAuth ? 'Claim @handle' : 'Create account'}
+              {hasAuth ? 'Claim @handle' : 'Create account'}
             </button>
           </div>
         </div>
@@ -456,7 +456,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                   : 'No other accounts found yet.'}
               </p>
               <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                Invite a friend to create their @handle on Folio, connect, and chat!
+                Invite a friend to create their @handle on Blinga Pages, connect, and chat!
               </p>
             </div>
           ) : (

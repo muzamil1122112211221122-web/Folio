@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
+  ArrowLeft,
   AtSign,
   Check,
   Copy,
@@ -38,6 +39,7 @@ import {
 import type { UserProfile } from '../types/social';
 import { DraggableSegmentedControl } from './DraggableSegmentedControl';
 import { UserAvatar } from './UserAvatar';
+import { BrandLogo } from './BrandLogo';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -49,6 +51,7 @@ interface AuthModalProps {
   soundEnabled: boolean;
   initialMode?: 'login' | 'signup';
   onClose: () => void;
+  onBack?: () => void;
   onProfileUpdated: (profile: UserProfile) => void;
   onRetrySchema?: () => Promise<void>;
 }
@@ -103,6 +106,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   soundEnabled,
   initialMode = 'login',
   onClose,
+  onBack,
   onProfileUpdated,
   onRetrySchema,
 }) => {
@@ -293,7 +297,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setPassword('');
       setNeedsSqlSetup(false);
       onProfileUpdated(created);
-      setSuccessMsg(`Welcome to Folio, @${created.handle}!`);
+      setSuccessMsg(`Welcome to Blinga Pages, @${created.handle}!`);
       if (!requiredGate) {
         window.setTimeout(() => onClose(), 550);
       }
@@ -390,26 +394,31 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       }
       role="dialog"
       aria-modal="true"
-      aria-label="Folio Account"
+      aria-label="Blinga Pages Account"
       onClick={requiredGate ? undefined : onClose}
     >
       {requiredGate && (
-        <div className="mb-6 flex items-center gap-2 text-black dark:text-white">
-          <svg
-            width="24"
-            height="24"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.1"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H12v18H6.5a2.5 2.5 0 0 0-2.5 2.5Z" />
-            <path d="M20 19.5v-15A2.5 2.5 0 0 0 17.5 2H12v18h5.5a2.5 2.5 0 0 1 2.5 2.5Z" />
-          </svg>
-          <span className="text-xl font-semibold tracking-tight">Folio</span>
+        <div className="mb-6 w-full max-w-md flex items-center justify-between gap-4">
+          {onBack && !authUser ? (
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Back to welcome page"
+              className="folio-glass-button inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:text-black dark:hover:text-white active:scale-95 transition-transform cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Back</span>
+            </button>
+          ) : (
+            <span className="w-16" aria-hidden="true" />
+          )}
+
+          <div className="flex items-center gap-2.5 text-black dark:text-white">
+            <BrandLogo size={28} />
+            <span className="text-xl font-semibold tracking-tight whitespace-nowrap">Blinga Pages</span>
+          </div>
+
+          <span className="w-16" aria-hidden="true" />
         </div>
       )}
 
@@ -479,7 +488,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   maxLength={160}
                   value={bio}
                   onChange={(e) => setBio(e.target.value)}
-                  placeholder="Curious reader on Folio."
+                  placeholder="Curious reader on Blinga Pages."
                   className="folio-glass-subtle w-full rounded-2xl px-3.5 py-2 text-sm text-black dark:text-white resize-none focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
                 />
               </div>
@@ -731,7 +740,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           <div className="space-y-4">
             <div className="space-y-1 pr-8">
               <h2 className="text-xl font-semibold tracking-tight text-black dark:text-white">
-                {mode === 'login' ? 'Log in to Folio' : 'Create a Folio account'}
+                {mode === 'login' ? 'Log in to Blinga Pages' : 'Create a Blinga Pages account'}
               </h2>
               <p className="text-xs text-neutral-500 dark:text-neutral-400">
                 Sign up, follow friends, and chat in-app using your @handle!

@@ -1,33 +1,61 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   Bookmark,
   BookmarkCheck,
-  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
-  Globe,
+  Home,
   Images,
   List,
   MapPin,
   Send,
-  Share2,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
-import { fetchArticleSummary, fetchFullArticle } from '../services/wikipedia';
+import { fetchFullArticle } from '../services/wikipedia';
 import {
   ArticleMediaItem,
   CitationItem,
   ParsedArticle,
   ReaderPreferences,
-  WikiSummary,
 } from '../types/wiki';
 import { cleanWikiText } from '../utils/text';
+
+interface ArticleRailButtonProps {
+  disabled?: boolean;
+  active?: boolean;
+  ariaLabel: string;
+  title?: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}
+
+const ArticleRailButton: React.FC<ArticleRailButtonProps> = ({
+  disabled = false,
+  active = false,
+  ariaLabel,
+  title,
+  onClick,
+  children,
+}) => (
+  <button
+    type="button"
+    disabled={disabled}
+    aria-label={ariaLabel}
+    title={title ?? ariaLabel}
+    onClick={onClick}
+    className={`relative z-10 w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors disabled:opacity-30 ${
+      active
+        ? 'bg-black text-white dark:bg-white dark:text-black'
+        : 'text-neutral-800 dark:text-neutral-200 hover:bg-black/[0.06] dark:hover:bg-white/10'
+    }`}
+  >
+    {children}
+  </button>
+);
 
 interface ArticleViewProps {
   title: string;
@@ -45,14 +73,7 @@ interface ArticleViewProps {
   onRecordHistory: (article: ParsedArticle) => void;
   onArticleLoaded?: (article: ParsedArticle | null) => void;
   onSendToChat?: (article: ParsedArticle) => void;
-}
-
-interface HoverPreviewState {
-  title: string;
-  summary: WikiSummary | null;
-  loading: boolean;
-  x: number;
-  y: number;
+  onClose?: () => void;
 }
 
 export const ArticleView: React.FC<ArticleViewProps> = ({
@@ -71,6 +92,7 @@ export const ArticleView: React.FC<ArticleViewProps> = ({
   onRecordHistory,
   onArticleLoaded,
   onSendToChat,
+  onClose,
 }) => {
   const [article, setArticle] = useState<ParsedArticle | null>(null);
   const [loading, setLoading] = useState(true);
@@ -82,13 +104,7 @@ export const ArticleView: React.FC<ArticleViewProps> = ({
   const [factsExpanded, setFactsExpanded] = useState(false);
   const [langMenuOpen, setLangMenuOpen] = useState(false);
   const [langFilter, setLangFilter] = useState('');
-  const [copied, setCopied] = useState(false);
   const [refsOpen, setRefsOpen] = useState(false);
-
-  const [isSpeaking, setIsSpeaking] = useState(false);
-  const [hoverPreview, setHoverPreview] = useState<HoverPreviewState | null>(null);
-  const hoverTimerRef = useRef<number | null>(null);
-  const closeHoverTimerRef = useRef<number | null>(null);
 
   const [activeCitation, setActiveCitation] = useState<CitationItem | null>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
@@ -96,23 +112,11 @@ export const ArticleView: React.FC<ArticleViewProps> = ({
   const proseRef = useRef<HTMLDivElement>(null);
   const floatingBarRef = useRef<HTMLDivElement>(null);
 
-  const stopSpeech = useCallback(() => {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
-    setIsSpeaking(false);
-  }, []);
-
-  useEffect(() => {
-    return () => stopSpeech();
-  }, [title, language, stopSpeech]);
-
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     setError(null);
     setActiveCitation(null);
-    setHoverPreview(null);
     setLightboxIndex(null);
     setTocOpen(false);
     setLangMenuOpen(false);
@@ -201,35 +205,6 @@ export const ArticleView: React.FC<ArticleViewProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [lightboxIndex, article]);
 
-  const toggleSpeech = () => {
-    if (!article || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    if (isSpeaking) {
-      stopSpeech();
-      return;
-    }
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(
-      `${article.displayTitle}. ${article.plainTextForSpeech.slice(0, 12000)}`
-    );
-    utterance.lang = language;
-    utterance.rate = 1;
-    utterance.onend = () => setIsSpeaking(false);
-    utterance.onerror = () => setIsSpeaking(false);
-    window.speechSynthesis.speak(utterance);
-    setIsSpeaking(true);
-  };
-
-  const handleShare = async () => {
-    const url = window.location.href;
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // Ignore clipboard failure
-    }
-  };
-
   const scrollToSection = (anchor: string) => {
     const el = document.getElementById(anchor);
     if (el) {
@@ -268,49 +243,9 @@ export const ArticleView: React.FC<ArticleViewProps> = ({
       e.preventDefault();
       const nextTitle = wikiLink.getAttribute('data-wiki-title');
       if (nextTitle) {
-        setHoverPreview(null);
         onNavigateArticle(nextTitle, language);
       }
     }
-  };
-
-  const handleProseMouseOver = (e: React.MouseEvent<HTMLDivElement>) => {
-    const target = e.target as HTMLElement;
-    const wikiLink = target.closest('a[data-wiki-title]') as HTMLAnchorElement | null;
-    if (!wikiLink) return;
-
-    if (closeHoverTimerRef.current) {
-      window.clearTimeout(closeHoverTimerRef.current);
-      closeHoverTimerRef.current = null;
-    }
-
-    const nextTitle = wikiLink.getAttribute('data-wiki-title');
-    if (!nextTitle) return;
-
-    const rect = wikiLink.getBoundingClientRect();
-    const x = Math.min(window.innerWidth - 336, Math.max(16, rect.left));
-    const y = rect.bottom + 10 > window.innerHeight - 200 ? rect.top - 170 : rect.bottom + 8;
-
-    if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
-    hoverTimerRef.current = window.setTimeout(async () => {
-      setHoverPreview({ title: nextTitle, summary: null, loading: true, x, y });
-      const summary = await fetchArticleSummary(nextTitle, language);
-      setHoverPreview((curr) =>
-        curr && curr.title === nextTitle ? { ...curr, summary, loading: false } : curr
-      );
-    }, 280);
-  };
-
-  const handleProseMouseOut = (e: React.MouseEvent<HTMLDivElement>) => {
-    const target = e.target as HTMLElement;
-    if (!target.closest('a[data-wiki-title]')) return;
-    if (hoverTimerRef.current) {
-      window.clearTimeout(hoverTimerRef.current);
-      hoverTimerRef.current = null;
-    }
-    closeHoverTimerRef.current = window.setTimeout(() => {
-      setHoverPreview(null);
-    }, 220);
   };
 
   const filteredLangLinks = useMemo(() => {
@@ -391,9 +326,6 @@ export const ArticleView: React.FC<ArticleViewProps> = ({
       }).format(new Date(article.timestamp))
     : null;
 
-  const speechSupported =
-    typeof window !== 'undefined' && 'speechSynthesis' in window;
-
   const visibleFactRows = article.infobox
     ? factsExpanded
       ? article.infobox.rows
@@ -402,176 +334,127 @@ export const ArticleView: React.FC<ArticleViewProps> = ({
 
   return (
     <div className="relative animate-folio-enter">
-      {/* Subtle Top Reading Progress Line */}
+      {/* Top Frosted-Glass Reading Progress Pill Bar */}
       <div
         aria-hidden="true"
-        className="fixed top-0 left-0 right-0 h-[2px] z-50 pointer-events-none"
+        className="fixed top-0 inset-x-0 z-30 pointer-events-none flex justify-center px-4 pt-[max(0.75rem,env(safe-area-inset-top))]"
       >
-        <div
-          className="h-full bg-black dark:bg-white transition-[width] duration-75"
-          style={{ width: `${scrollProgress}%` }}
-        />
+        <div className="folio-glass relative rounded-full p-1.5 w-full max-w-[260px] sm:max-w-[340px] shadow-[0_12px_32px_-10px_rgba(0,0,0,0.18)] dark:shadow-[0_14px_36px_-8px_rgba(0,0,0,0.6)] backdrop-blur-2xl">
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 rounded-full bg-gradient-to-b from-white/60 via-white/15 to-white/40 dark:from-white/[0.14] dark:via-white/[0.03] dark:to-white/[0.09] ring-1 ring-inset ring-white/80 dark:ring-white/15"
+          />
+          <div className="relative z-10 h-2 w-full rounded-full bg-black/[0.06] dark:bg-white/[0.09] overflow-hidden">
+            <div
+              className={`folio-glass-yellow h-full rounded-full transition-[width,opacity] duration-100 ${
+                scrollProgress > 0.2 ? 'opacity-100' : 'opacity-0'
+              }`}
+              style={{ width: `${scrollProgress}%` }}
+            />
+          </div>
+        </div>
       </div>
 
-      {/* Floating Frosted-Glass Pill Bar */}
-      <div className="sticky top-[3.75rem] sm:top-[4.25rem] z-30 flex justify-center px-3 sm:px-6 pt-2 pointer-events-none">
-        <div ref={floatingBarRef} className="relative max-w-full pointer-events-auto">
-          <div className="folio-glass rounded-full px-2 py-1.5 flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full">
-            {/* Back / Forward */}
-            <button
-              type="button"
-              onClick={onGoBack}
-              disabled={!canGoBack}
-              aria-label="Back in reading trail"
-              className="p-1.5 rounded-full text-neutral-700 dark:text-neutral-300 hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-30 active:scale-95 transition-all shrink-0"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={onGoForward}
-              disabled={!canGoForward}
-              aria-label="Forward in reading trail"
-              className="p-1.5 rounded-full text-neutral-700 dark:text-neutral-300 hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-30 active:scale-95 transition-all shrink-0"
-            >
-              <ArrowRight className="w-4 h-4" />
-            </button>
+      {/* Vertical Frosted-Glass Pill Bar (Right Side) */}
+      <div className="fixed right-2.5 sm:right-4 top-1/2 -translate-y-1/2 z-30 pointer-events-none">
+        <div ref={floatingBarRef} className="relative pointer-events-auto">
+          <div className="folio-glass relative rounded-full p-1.5 flex flex-col items-center gap-1 shadow-[0_14px_38px_-10px_rgba(0,0,0,0.2)] dark:shadow-[0_16px_42px_-8px_rgba(0,0,0,0.65)] backdrop-blur-2xl">
+            {/* Inner specular frosted glass rim & sheen */}
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 rounded-full bg-gradient-to-b from-white/60 via-white/15 to-white/40 dark:from-white/[0.14] dark:via-white/[0.03] dark:to-white/[0.09] ring-1 ring-inset ring-white/80 dark:ring-white/15"
+            />
 
-            {trail.length > 1 && (
+            {/* Close Article / Back to Home (Top) */}
+            {onClose && (
               <>
-                <span className="hidden md:inline-block h-4 w-px bg-black/10 dark:bg-white/15 mx-0.5 shrink-0" />
-                <button
-                  type="button"
-                  onClick={() => onNavigateArticle(trail[trail.length - 2], language)}
-                  className="hidden md:inline-flex items-center px-2 py-1 text-xs text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white truncate max-w-[110px] shrink-0"
-                  title={`Back to ${cleanWikiText(trail[trail.length - 2])}`}
-                >
-                  {cleanWikiText(trail[trail.length - 2])}
-                </button>
+                <ArticleRailButton onClick={onClose} ariaLabel="Close article">
+                  <Home className="w-4 h-4 pointer-events-none" />
+                </ArticleRailButton>
+                <span className="relative z-10 w-5 h-px bg-black/10 dark:bg-white/15 my-0.5 shrink-0" />
               </>
             )}
 
-            <span className="h-4 w-px bg-black/10 dark:bg-white/15 mx-0.5 shrink-0" />
+            {/* Back / Forward */}
+            <ArticleRailButton
+              onClick={onGoBack}
+              disabled={!canGoBack}
+              ariaLabel="Back in reading trail"
+              title={
+                trail.length > 1
+                  ? `Back to ${cleanWikiText(trail[trail.length - 2])}`
+                  : 'Back in reading trail'
+              }
+            >
+              <ArrowLeft className="w-4 h-4 pointer-events-none" />
+            </ArticleRailButton>
+            <ArticleRailButton
+              onClick={onGoForward}
+              disabled={!canGoForward}
+              ariaLabel="Forward in reading trail"
+            >
+              <ArrowRight className="w-4 h-4 pointer-events-none" />
+            </ArticleRailButton>
+
+            <span className="relative z-10 w-5 h-px bg-black/10 dark:bg-white/15 my-0.5 shrink-0" />
 
             {/* Chapters */}
             {article.sections.length > 0 && (
-              <button
-                type="button"
+              <ArticleRailButton
+                active={tocOpen}
                 onClick={() => {
                   setTocOpen((v) => !v);
                   setLangMenuOpen(false);
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
-                  tocOpen
-                    ? 'bg-black text-white dark:bg-white dark:text-black'
-                    : 'text-neutral-800 dark:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/10'
-                }`}
+                ariaLabel="Chapters"
               >
-                <List className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Chapters</span>
-              </button>
+                <List className="w-4 h-4 pointer-events-none" />
+              </ArticleRailButton>
             )}
 
             {/* Language */}
             {article.langLinks.length > 0 && (
-              <button
-                type="button"
+              <ArticleRailButton
+                active={langMenuOpen}
                 onClick={() => {
                   setLangMenuOpen((v) => !v);
                   setTocOpen(false);
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
-                  langMenuOpen
-                    ? 'bg-black text-white dark:bg-white dark:text-black'
-                    : 'text-neutral-800 dark:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/10'
-                }`}
+                ariaLabel={`Language (${language.toUpperCase()})`}
               >
-                <Globe className="w-3.5 h-3.5" />
-                <span>{language.toUpperCase()}</span>
-              </button>
-            )}
-
-            {/* Listen */}
-            {speechSupported && (
-              <button
-                type="button"
-                onClick={toggleSpeech}
-                title={isSpeaking ? 'Stop audio narration' : 'Listen to article'}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
-                  isSpeaking
-                    ? 'bg-black text-white dark:bg-white dark:text-black'
-                    : 'text-neutral-800 dark:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/10'
-                }`}
-              >
-                {isSpeaking ? (
-                  <>
-                    <VolumeX className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Stop</span>
-                  </>
-                ) : (
-                  <>
-                    <Volume2 className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Listen</span>
-                  </>
-                )}
-              </button>
+                <span className="text-[10px] font-bold tracking-wide leading-none pointer-events-none">
+                  {language.toUpperCase()}
+                </span>
+              </ArticleRailButton>
             )}
 
             {/* Save */}
-            <button
-              type="button"
+            <ArticleRailButton
+              active={isSaved}
               onClick={() => onToggleSave(article)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
-                isSaved
-                  ? 'bg-black text-white dark:bg-white dark:text-black'
-                  : 'text-neutral-800 dark:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/10'
-              }`}
+              ariaLabel={isSaved ? 'Remove from saved' : 'Save article'}
             >
               {isSaved ? (
-                <>
-                  <BookmarkCheck className="w-3.5 h-3.5" />
-                  <span>Saved</span>
-                </>
+                <BookmarkCheck className="w-4 h-4 pointer-events-none" />
               ) : (
-                <>
-                  <Bookmark className="w-3.5 h-3.5" />
-                  <span>Save</span>
-                </>
+                <Bookmark className="w-4 h-4 pointer-events-none" />
               )}
-            </button>
-
-            {/* Share */}
-            <button
-              type="button"
-              onClick={handleShare}
-              title="Copy link to article"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-neutral-800 dark:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all whitespace-nowrap shrink-0"
-            >
-              {copied ? (
-                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              ) : (
-                <Share2 className="w-3.5 h-3.5" />
-              )}
-              <span className="hidden sm:inline">{copied ? 'Copied' : 'Share'}</span>
-            </button>
+            </ArticleRailButton>
 
             {/* Discuss in Chat */}
             {onSendToChat && (
-              <button
-                type="button"
+              <ArticleRailButton
                 onClick={() => onSendToChat(article)}
-                title="Send this article in chat"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-neutral-800 dark:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all whitespace-nowrap shrink-0"
+                ariaLabel="Send this article in chat"
               >
-                <Send className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Chat</span>
-              </button>
+                <Send className="w-4 h-4 pointer-events-none" />
+              </ArticleRailButton>
             )}
           </div>
 
           {/* Chapters Frosted Glass Popover */}
           {tocOpen && article.sections.length > 0 && (
-            <div className="folio-glass absolute left-1/2 -translate-x-1/2 mt-2 w-72 max-w-[calc(100vw-2rem)] p-2 rounded-2xl z-40 max-h-72 overflow-y-auto space-y-0.5">
+            <div className="folio-glass absolute right-full mr-2.5 top-1/2 -translate-y-1/2 w-64 sm:w-72 max-w-[calc(100vw-4.75rem)] p-2 rounded-2xl z-40 max-h-72 overflow-y-auto space-y-0.5">
               <button
                 type="button"
                 onClick={() => {
@@ -607,7 +490,7 @@ export const ArticleView: React.FC<ArticleViewProps> = ({
 
           {/* Language Frosted Glass Popover */}
           {langMenuOpen && article.langLinks.length > 0 && (
-            <div className="folio-glass absolute left-1/2 -translate-x-1/2 mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-2xl z-40 overflow-hidden">
+            <div className="folio-glass absolute right-full mr-2.5 top-1/2 -translate-y-1/2 w-64 sm:w-72 max-w-[calc(100vw-4.75rem)] rounded-2xl z-40 overflow-hidden">
               <div className="p-2 border-b border-black/[0.06] dark:border-white/[0.08]">
                 <input
                   type="text"
@@ -645,7 +528,7 @@ export const ArticleView: React.FC<ArticleViewProps> = ({
       </div>
 
       {/* Modern Single-Column Editorial Reader */}
-      <main className="max-w-3xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-8">
+      <main className="max-w-3xl mx-auto pl-4 pr-[4.25rem] sm:pl-6 sm:pr-[5rem] lg:px-6 pt-[calc(3.75rem+env(safe-area-inset-top))] sm:pt-16 pb-10 space-y-8">
         <header className="space-y-4">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-neutral-500 dark:text-neutral-400 font-mono-tabular">
             <span>{article.readingTimeMinutes} min read</span>
@@ -762,8 +645,6 @@ export const ArticleView: React.FC<ArticleViewProps> = ({
           <div
             ref={proseRef}
             onClick={handleProseClick}
-            onMouseOver={handleProseMouseOver}
-            onMouseOut={handleProseMouseOut}
             className={`${proseClasses} text-black dark:text-white`}
             dangerouslySetInnerHTML={{ __html: article.cleanHtml }}
           />
@@ -872,83 +753,18 @@ export const ArticleView: React.FC<ArticleViewProps> = ({
           </section>
         )}
 
-        {/* Article Attribution */}
-        <footer className="pt-6 border-t border-neutral-200/80 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-3 text-xs text-neutral-500 dark:text-neutral-400">
-          <span>
-            Text available under CC BY-SA 4.0 · Sourced live from Wikipedia contributors
-          </span>
+        <div className="pt-4 flex justify-end">
           <a
             href={article.sourceUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 font-medium text-black dark:text-white hover:underline"
+            className="inline-flex items-center gap-1 text-xs font-medium text-neutral-500 dark:text-neutral-400 hover:text-black dark:hover:text-white hover:underline"
           >
             <span>View original page</span>
             <ExternalLink className="w-3 h-3" />
           </a>
-        </footer>
-      </main>
-
-      {/* Link Hover Preview Card (Frosted Glass) */}
-      {hoverPreview && (
-        <div
-          onMouseEnter={() => {
-            if (closeHoverTimerRef.current) {
-              window.clearTimeout(closeHoverTimerRef.current);
-              closeHoverTimerRef.current = null;
-            }
-          }}
-          onMouseLeave={() => setHoverPreview(null)}
-          style={{ left: hoverPreview.x, top: hoverPreview.y }}
-          className="folio-glass fixed z-50 w-80 p-3.5 rounded-2xl pointer-events-auto"
-        >
-          {hoverPreview.loading && (
-            <div className="text-xs text-neutral-500 py-2">Loading preview…</div>
-          )}
-          {!hoverPreview.loading && hoverPreview.summary && (
-            <div className="space-y-2.5">
-              <div className="flex items-start gap-3">
-                {hoverPreview.summary.thumbnail?.source && (
-                  <img
-                    src={hoverPreview.summary.thumbnail.source}
-                    alt=""
-                    referrerPolicy="no-referrer"
-                    className="w-14 h-14 rounded-xl object-cover shrink-0 bg-neutral-100 dark:bg-neutral-800"
-                  />
-                )}
-                <div className="min-w-0">
-                  <div className="font-semibold text-sm text-black dark:text-white leading-snug">
-                    {cleanWikiText(hoverPreview.summary.displaytitle, hoverPreview.title)}
-                  </div>
-                  {hoverPreview.summary.description && (
-                    <div className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5 line-clamp-1">
-                      {cleanWikiText(hoverPreview.summary.description)}
-                    </div>
-                  )}
-                </div>
-              </div>
-              {hoverPreview.summary.extract && (
-                <p className="text-xs leading-relaxed text-neutral-700 dark:text-neutral-300 line-clamp-3">
-                  {cleanWikiText(hoverPreview.summary.extract)}
-                </p>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  setHoverPreview(null);
-                  onNavigateArticle(hoverPreview.title, language);
-                }}
-                className="text-xs font-medium text-black dark:text-white hover:underline"
-              >
-                Open article →
-              </button>
-            </div>
-          )}
-          {!hoverPreview.loading && !hoverPreview.summary && (
-            <div className="text-xs text-neutral-500">Click to open &ldquo;{hoverPreview.title}&rdquo;.</div>
-          )}
         </div>
-      )}
+      </main>
 
       {/* Inline Citation Popover (Frosted Glass) */}
       {activeCitation && (

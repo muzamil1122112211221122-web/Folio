@@ -5,6 +5,7 @@ import { useScrollCompact } from '../hooks/useScrollCompact';
 import { ReaderPreferences } from '../types/wiki';
 import type { UserProfile } from '../types/social';
 import { ReaderSettingsPopover } from './ReaderSettingsPopover';
+import { BrandLogo } from './BrandLogo';
 
 export type ActiveTab =
   | 'discover'
@@ -79,22 +80,18 @@ export const Header: React.FC<HeaderProps> = ({
     deps: [activeTab, showTopSearch, isRandomLoading],
   });
 
-  // Smooth open & close mount/visibility lifecycle for Settings popover
+  // Smooth spring open & crisp close mount lifecycle for Settings popover
   useEffect(() => {
     if (settingsOpen) {
       setSettingsMounted(true);
-      const raf = window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(() => {
-          setSettingsVisible(true);
-        });
-      });
-      return () => window.cancelAnimationFrame(raf);
+      setSettingsVisible(true);
+      return;
     }
 
     setSettingsVisible(false);
     const timer = window.setTimeout(() => {
       setSettingsMounted(false);
-    }, 280);
+    }, 170);
     return () => window.clearTimeout(timer);
   }, [settingsOpen]);
 
@@ -143,26 +140,12 @@ export const Header: React.FC<HeaderProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate('discover')}
-                className="flex items-center text-black dark:text-white whitespace-nowrap shrink-0 focus-visible:outline-none rounded-full active:scale-95 pl-1.5 pr-1 sm:px-2.5 py-1 transition-transform duration-150"
-                aria-label="Folio home"
+                className="flex items-center text-black dark:text-white whitespace-nowrap shrink-0 focus-visible:outline-none rounded-full active:scale-95 pl-1 pr-1 sm:px-2 py-0.5 transition-transform duration-150"
+                aria-label="Blinga Pages home"
               >
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.1"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                  className="text-black dark:text-white shrink-0"
-                >
-                  <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H12v18H6.5a2.5 2.5 0 0 0-2.5 2.5Z" />
-                  <path d="M20 19.5v-15A2.5 2.5 0 0 0 17.5 2H12v18h5.5a2.5 2.5 0 0 1 2.5 2.5Z" />
-                </svg>
-                <span className="hidden min-[520px]:inline-block ml-1.5 text-xs sm:text-sm font-semibold tracking-tight">
-                  Folio
+                <BrandLogo size={22} />
+                <span className="hidden min-[520px]:inline-block ml-1.5 text-xs sm:text-[13px] font-semibold tracking-tight">
+                  Blinga Pages
                 </span>
               </button>
 
@@ -263,13 +246,13 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
           </div>
 
-          {/* Animated Settings Popover (Smooth Open AND Close) */}
+          {/* Animated Settings Popover (Spring Open & Crisp Close) */}
           {settingsMounted && (
             <div
-              className={`absolute right-0 mt-2 z-50 origin-top-right transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+              className={`absolute right-0 mt-2.5 z-50 max-w-[calc(100vw-1rem)] ${
                 settingsVisible
-                  ? 'opacity-100 translate-y-0 scale-100 pointer-events-auto'
-                  : 'opacity-0 -translate-y-2 scale-95 pointer-events-none'
+                  ? 'animate-settings-open pointer-events-auto'
+                  : 'animate-settings-close pointer-events-none'
               }`}
               aria-hidden={!settingsVisible}
             >

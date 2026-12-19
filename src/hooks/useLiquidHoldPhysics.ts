@@ -19,6 +19,7 @@ export interface LiquidHoldOptions {
   capturePointer?: boolean;
   captureOnHold?: boolean;
   liftShadow?: boolean;
+  requireHoldToDrag?: boolean;
 }
 
 interface LiquidHoldState {
@@ -43,6 +44,7 @@ export function useLiquidHoldPhysics({
   capturePointer = false,
   captureOnHold = false,
   liftShadow = true,
+  requireHoldToDrag = false,
 }: LiquidHoldOptions) {
   const [state, setState] = useState<LiquidHoldState>({
     pressing: false,
@@ -63,6 +65,7 @@ export function useLiquidHoldPhysics({
     dragEngageThreshold,
     suppressClickDragThreshold,
     captureOnHold,
+    requireHoldToDrag,
   });
   optsRef.current = {
     baseScaleX,
@@ -73,6 +76,7 @@ export function useLiquidHoldPhysics({
     dragEngageThreshold,
     suppressClickDragThreshold,
     captureOnHold,
+    requireHoldToDrag,
   };
 
   const activePointerIdRef = useRef<number | null>(null);
@@ -144,8 +148,8 @@ export function useLiquidHoldPhysics({
 
     const elapsed = downAtRef.current > 0 ? Date.now() - downAtRef.current : 999;
     const minPopMs = 185;
-    if (!immediate && !wasHeldOrDragged && downAtRef.current > 0 && elapsed < minPopMs) {
-      const cur = optsRef.current;
+    const cur = optsRef.current;
+    if (!immediate && !wasHeldOrDragged && !cur.requireHoldToDrag && downAtRef.current > 0 && elapsed < minPopMs) {
       setState({
         pressing: true,
         held: false,
@@ -223,7 +227,7 @@ export function useLiquidHoldPhysics({
     engagedRef.current = false;
     didDragRef.current = false;
 
-    if (capturePointer) {
+    if (capturePointer && !optsRef.current.requireHoldToDrag) {
       try {
         e.currentTarget.setPointerCapture?.(e.pointerId);
         capturedElRef.current = e.currentTarget;
@@ -233,23 +237,40 @@ export function useLiquidHoldPhysics({
     }
 
     const opts = optsRef.current;
-    setState({
-      pressing: true,
-      held: false,
-      dragging: false,
-      tx: 0,
-      ty: 0,
-      sx: opts.baseScaleX,
-      sy: opts.baseScaleY,
-    });
+    if (!opts.requireHoldToDrag) {
+      setState({
+        pressing: true,
+        held: false,
+        dragging: false,
+        tx: 0,
+        ty: 0,
+        sx: opts.baseScaleX,
+        sy: opts.baseScaleY,
+      });
+    }
 
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
       if (activePointerIdRef.current === null) return;
       engageHoldLock(true);
       suppressUntilRef.current = Date.now() + 650;
-      setState((prev) => (prev.pressing ? { ...prev, held: true } : prev));
+      const cur = optsRef.current;
+      setState({
+        pressing: true,
+        held: true,
+        dragging: false,
+        tx: 0,
+        ty: 0,
+        sx: cur.baseScaleX,
+        sy: cur.baseScaleY,
+      });
     }, opts.holdDelayMs);
+
+    const onWinTouchMove = (ev: TouchEvent) => {
+      if (engagedRef.current) {
+        ev.preventDefault();
+      }
+    };
 
     const onWinMove = (ev: PointerEvent) => {
       if (ev.pointerId !== activePointerIdRef.current) return;
@@ -257,6 +278,13 @@ export function useLiquidHoldPhysics({
       const dy = ev.clientY - startRef.current.y;
       const dist = Math.hypot(dx, dy);
       const cur = optsRef.current;
+
+      if (cur.requireHoldToDrag && !engagedRef.current) {
+        if (dist >= 8) {
+          endSession(true);
+        }
+        return;
+      }
 
       if (dist < cur.dragEngageThreshold && !engagedRef.current) {
         return;
@@ -297,10 +325,12 @@ export function useLiquidHoldPhysics({
       endSession();
     };
 
+    window.addEventListener('touchmove', onWinTouchMove, { passive: false });
     window.addEventListener('pointermove', onWinMove, { passive: true });
     window.addEventListener('pointerup', onWinUpOrCancel);
     window.addEventListener('pointercancel', onWinUpOrCancel);
     cleanupListenersRef.current = () => {
+      window.removeEventListener('touchmove', onWinTouchMove);
       window.removeEventListener('pointermove', onWinMove);
       window.removeEventListener('pointerup', onWinUpOrCancel);
       window.removeEventListener('pointercancel', onWinUpOrCancel);

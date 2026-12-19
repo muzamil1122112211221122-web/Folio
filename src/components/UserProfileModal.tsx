@@ -20,9 +20,9 @@ import {
   declineFriendRequest,
   fetchProfileMeta,
   fetchPublicReaderShelf,
+  followUserDirect,
   getHandleProfile,
   readCachedPublicReaderShelf,
-  sendFriendRequest,
   unfollowUser,
   type PublicReaderShelf,
 } from '../services/social';
@@ -504,7 +504,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
               </p>
             ) : (
               <p className="text-xs text-neutral-400 dark:text-neutral-500 pt-0.5">
-                Curious reader on Folio.
+                Curious reader on Blinga Pages.
               </p>
             )}
           </div>
@@ -584,8 +584,8 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                     disabled={busyAction}
                     onClick={() =>
                       void runSocialAction(
-                        () => sendFriendRequest(me, target),
-                        `Friend request sent to @${target.handle}!`
+                        () => followUserDirect(me, target),
+                        `Following @${target.handle}`
                       )
                     }
                     className="folio-glass-yellow flex-1 min-w-[115px] py-2 px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5"

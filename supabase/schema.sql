@@ -371,14 +371,44 @@ drop policy if exists "chat_media_upload_authenticated" on storage.objects;
 create policy "chat_media_upload_authenticated"
   on storage.objects for insert
   to authenticated
-  with check (bucket_id = 'chat-media');
+  with check (
+    bucket_id = 'chat-media' and (
+      (storage.foldername(name))[1] not in ('avatars', 'profile-meta', 'reader-profiles', 'stories')
+      or ((storage.foldername(name))[1] in ('avatars', 'reader-profiles', 'stories') and (storage.foldername(name))[2] = auth.uid()::text)
+      or ((storage.foldername(name))[1] = 'profile-meta' and name = 'profile-meta/' || auth.uid()::text || '.json')
+    )
+  );
 
 drop policy if exists "chat_media_update_authenticated" on storage.objects;
 create policy "chat_media_update_authenticated"
   on storage.objects for update
   to authenticated
-  using (bucket_id = 'chat-media')
-  with check (bucket_id = 'chat-media');
+  using (
+    bucket_id = 'chat-media' and (
+      (storage.foldername(name))[1] not in ('avatars', 'profile-meta', 'reader-profiles', 'stories')
+      or ((storage.foldername(name))[1] in ('avatars', 'reader-profiles', 'stories') and (storage.foldername(name))[2] = auth.uid()::text)
+      or ((storage.foldername(name))[1] = 'profile-meta' and name = 'profile-meta/' || auth.uid()::text || '.json')
+    )
+  )
+  with check (
+    bucket_id = 'chat-media' and (
+      (storage.foldername(name))[1] not in ('avatars', 'profile-meta', 'reader-profiles', 'stories')
+      or ((storage.foldername(name))[1] in ('avatars', 'reader-profiles', 'stories') and (storage.foldername(name))[2] = auth.uid()::text)
+      or ((storage.foldername(name))[1] = 'profile-meta' and name = 'profile-meta/' || auth.uid()::text || '.json')
+    )
+  );
+
+drop policy if exists "chat_media_delete_authenticated" on storage.objects;
+create policy "chat_media_delete_authenticated"
+  on storage.objects for delete
+  to authenticated
+  using (
+    bucket_id = 'chat-media' and (
+      owner = auth.uid()
+      or ((storage.foldername(name))[1] in ('avatars', 'reader-profiles', 'stories') and (storage.foldername(name))[2] = auth.uid()::text)
+      or ((storage.foldername(name))[1] = 'profile-meta' and name = 'profile-meta/' || auth.uid()::text || '.json')
+    )
+  );
 
 -- 10. Persistent story views & likes (only creator & viewer can read; viewer writes own row)
 create table if not exists public.story_activity (

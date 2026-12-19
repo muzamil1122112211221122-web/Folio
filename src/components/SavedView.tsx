@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, BookMarked, BookOpen, History, Search, Trash2 } from 'lucide-react';
 import { useLiquidHoldPhysics } from '../hooks/useLiquidHoldPhysics';
 import { HistoryArticleItem, SavedArticleItem } from '../types/wiki';
@@ -13,6 +13,129 @@ interface SavedViewProps {
   onClearHistory: () => void;
 }
 
+interface SavedBookRowProps {
+  item: SavedArticleItem;
+  index: number;
+  onOpen: () => void;
+  onRequestDelete: () => void;
+}
+
+const SavedBookRow: React.FC<SavedBookRowProps> = ({
+  item,
+  index,
+  onOpen,
+  onRequestDelete,
+}) => {
+  const cardHold = useLiquidHoldPhysics({
+    baseScaleX: 1.06,
+    baseScaleY: 1.06,
+    maxStretchX: 0.32,
+    maxStretchY: 0.32,
+    holdDelayMs: 170,
+    dragEngageThreshold: 3,
+    suppressClickDragThreshold: 6,
+    captureOnHold: true,
+    requireHoldToDrag: true,
+    liftShadow: true,
+  });
+  const deleteHold = useLiquidHoldPhysics({
+    baseScaleX: 1.18,
+    baseScaleY: 1.18,
+    maxStretchX: 0.42,
+    maxStretchY: 0.42,
+    holdDelayMs: 120,
+    dragEngageThreshold: 3,
+    suppressClickDragThreshold: 6,
+    capturePointer: true,
+    liftShadow: false,
+  });
+
+  return (
+    <div
+      {...cardHold.handlers}
+      style={cardHold.style}
+      onDragStart={(e) => e.preventDefault()}
+      className={`folio-glass relative p-2.5 sm:p-3 rounded-2xl flex items-center gap-3 group folio-no-select select-none touch-pan-y ${
+        cardHold.lifting || deleteHold.lifting ? 'z-30' : 'z-10'
+      }`}
+    >
+      <button
+        type="button"
+        onClick={(e) => {
+          if (cardHold.shouldSuppressClick()) {
+            e.preventDefault();
+            return;
+          }
+          onOpen();
+        }}
+        className="flex items-center gap-3 text-left min-w-0 flex-1"
+      >
+        <span className="w-6 text-center text-xs font-medium text-neutral-400 tabular-nums shrink-0 hidden min-[420px]:inline-block pointer-events-none">
+          {String(index + 1).padStart(2, '0')}
+        </span>
+
+        {item.thumbnail ? (
+          <img
+            src={item.thumbnail}
+            alt={cleanWikiText(item.title)}
+            referrerPolicy="no-referrer"
+            className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl object-cover shrink-0 bg-neutral-100 dark:bg-neutral-800 ring-1 ring-black/5 dark:ring-white/10 pointer-events-none"
+          />
+        ) : (
+          <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl bg-gradient-to-br from-neutral-200 to-neutral-100 dark:from-neutral-800 dark:to-neutral-900 ring-1 ring-black/5 dark:ring-white/10 flex items-center justify-center shrink-0 font-semibold text-lg text-neutral-600 dark:text-neutral-300 pointer-events-none">
+            {cleanWikiText(item.title).charAt(0).toUpperCase()}
+          </div>
+        )}
+
+        <div className="min-w-0 flex-1 space-y-0.5 pointer-events-none">
+          <div className="font-semibold text-[15px] sm:text-base text-black dark:text-white group-hover:underline truncate">
+            {cleanWikiText(item.title)}
+          </div>
+          <div className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
+            {item.language.toUpperCase()}
+            {item.description || item.extract
+              ? ` · ${cleanWikiText(item.description || item.extract)}`
+              : ` · Saved ${new Date(item.savedAt).toLocaleDateString()}`}
+          </div>
+        </div>
+      </button>
+
+      <button
+        type="button"
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          deleteHold.handlers.onPointerDown(e);
+        }}
+        onContextMenu={(e) => {
+          e.stopPropagation();
+          deleteHold.handlers.onContextMenu(e);
+        }}
+        style={deleteHold.style}
+        onDragStart={(e) => e.preventDefault()}
+        onMouseDown={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (deleteHold.shouldSuppressClick()) {
+            e.preventDefault();
+            return;
+          }
+          onRequestDelete();
+        }}
+        aria-label={`Remove ${item.title} from library`}
+        title="Remove from library"
+        className={`folio-glass-button relative w-9 h-9 rounded-full flex items-center justify-center text-neutral-600 dark:text-neutral-300 hover:text-red-600 dark:hover:text-red-400 shrink-0 folio-no-select select-none touch-none ${
+          deleteHold.lifting ? 'z-30' : 'z-10'
+        }`}
+      >
+        <Trash2 className="w-4 h-4 pointer-events-none" />
+      </button>
+    </div>
+  );
+};
+
 export const SavedView: React.FC<SavedViewProps> = ({
   saved,
   history,
@@ -22,6 +145,7 @@ export const SavedView: React.FC<SavedViewProps> = ({
 }) => {
   const [tab, setTab] = useState<'bookmarks' | 'history'>('bookmarks');
   const [filterText, setFilterText] = useState('');
+  const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<SavedArticleItem | null>(null);
   const librarySearchInputRef = useRef<HTMLInputElement>(null);
   const librarySearchHold = useLiquidHoldPhysics({
     baseScaleX: 1.18,
@@ -41,6 +165,15 @@ export const SavedView: React.FC<SavedViewProps> = ({
     }
   }, [librarySearchHold.held]);
 
+  useEffect(() => {
+    if (!confirmDeleteTarget) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setConfirmDeleteTarget(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [confirmDeleteTarget]);
+
   const q = filterText.trim().toLowerCase();
   const filteredSaved = saved.filter(
     (s) =>
@@ -50,12 +183,6 @@ export const SavedView: React.FC<SavedViewProps> = ({
     (h) =>
       h.title.toLowerCase().includes(q) || (h.description || '').toLowerCase().includes(q)
   );
-
-  const coverThumbs = useMemo(
-    () => saved.map((s) => s.thumbnail).filter((url): url is string => Boolean(url)).slice(0, 4),
-    [saved]
-  );
-  const latestSaved = saved[0] || null;
 
   return (
     <main className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 pt-[max(1rem,env(safe-area-inset-top))] sm:pt-6 pb-28 space-y-5">
@@ -101,62 +228,6 @@ export const SavedView: React.FC<SavedViewProps> = ({
           />
         </div>
       </div>
-
-      {/* Playlist Hero Card for Saved Books */}
-      {tab === 'bookmarks' && saved.length > 0 && !q && (
-        <div className="folio-glass rounded-3xl p-4 sm:p-5 flex items-center gap-4 sm:gap-5">
-          <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden shrink-0 bg-neutral-100 dark:bg-neutral-800 ring-1 ring-black/5 dark:ring-white/10 shadow-sm">
-            {coverThumbs.length >= 4 ? (
-              <div className="grid grid-cols-2 grid-rows-2 w-full h-full">
-                {coverThumbs.map((src, idx) => (
-                  <img
-                    key={`${src}-${idx}`}
-                    src={src}
-                    alt=""
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                ))}
-              </div>
-            ) : coverThumbs[0] ? (
-              <img
-                src={coverThumbs[0]}
-                alt=""
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-yellow-300/60 to-amber-500/40 dark:from-yellow-400/20 dark:to-neutral-800">
-                <BookMarked className="w-8 h-8 text-neutral-800 dark:text-neutral-200" />
-              </div>
-            )}
-          </div>
-
-          <div className="min-w-0 flex-1 space-y-1.5">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-              Reading Playlist
-            </p>
-            <h2 className="text-lg sm:text-xl font-semibold text-black dark:text-white truncate">
-              Saved Books
-            </h2>
-            <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
-              {saved.length} {saved.length === 1 ? 'article saved' : 'articles saved'}
-              {latestSaved ? ` · Latest: ${cleanWikiText(latestSaved.title)}` : ''}
-            </p>
-          </div>
-
-          {latestSaved && (
-            <button
-              type="button"
-              onClick={() => onOpenArticle(latestSaved.title, latestSaved.language)}
-              className="folio-glass-yellow px-4 py-2 rounded-full text-xs font-semibold shrink-0 hidden sm:inline-flex items-center gap-1.5 active:scale-95 transition-transform"
-            >
-              <BookOpen className="w-3.5 h-3.5" />
-              <span>Read</span>
-            </button>
-          )}
-        </div>
-      )}
 
       {/* Filter & Clear */}
       <div className="flex flex-col items-center gap-3">
@@ -215,55 +286,13 @@ export const SavedView: React.FC<SavedViewProps> = ({
           ) : (
             <div className="space-y-2.5">
               {filteredSaved.map((item, idx) => (
-                <div
+                <SavedBookRow
                   key={`${item.language}:${item.title}`}
-                  className="folio-glass p-2.5 sm:p-3 rounded-2xl flex items-center gap-3 group hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onOpenArticle(item.title, item.language)}
-                    className="flex items-center gap-3 text-left min-w-0 flex-1 active:scale-[0.99] transition-transform"
-                  >
-                    <span className="w-6 text-center text-xs font-medium text-neutral-400 tabular-nums shrink-0 hidden min-[420px]:inline-block">
-                      {String(idx + 1).padStart(2, '0')}
-                    </span>
-
-                    {item.thumbnail ? (
-                      <img
-                        src={item.thumbnail}
-                        alt={cleanWikiText(item.title)}
-                        referrerPolicy="no-referrer"
-                        className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl object-cover shrink-0 bg-neutral-100 dark:bg-neutral-800 ring-1 ring-black/5 dark:ring-white/10"
-                      />
-                    ) : (
-                      <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl bg-gradient-to-br from-neutral-200 to-neutral-100 dark:from-neutral-800 dark:to-neutral-900 ring-1 ring-black/5 dark:ring-white/10 flex items-center justify-center shrink-0 font-semibold text-lg text-neutral-600 dark:text-neutral-300">
-                        {cleanWikiText(item.title).charAt(0).toUpperCase()}
-                      </div>
-                    )}
-
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="font-semibold text-[15px] sm:text-base text-black dark:text-white group-hover:underline truncate">
-                        {cleanWikiText(item.title)}
-                      </div>
-                      <div className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
-                        {item.language.toUpperCase()}
-                        {item.description || item.extract
-                          ? ` · ${cleanWikiText(item.description || item.extract)}`
-                          : ` · Saved ${new Date(item.savedAt).toLocaleDateString()}`}
-                      </div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onRemoveSaved(item.title, item.language)}
-                    aria-label={`Remove ${item.title} from library`}
-                    title="Remove from library"
-                    className="folio-glass-pill w-9 h-9 rounded-full flex items-center justify-center text-neutral-500 hover:text-red-600 dark:hover:text-red-400 transition-colors shrink-0 active:scale-95"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
+                  item={item}
+                  index={idx}
+                  onOpen={() => onOpenArticle(item.title, item.language)}
+                  onRequestDelete={() => setConfirmDeleteTarget(item)}
+                />
               ))}
             </div>
           )}
@@ -324,6 +353,61 @@ export const SavedView: React.FC<SavedViewProps> = ({
             </div>
           )}
         </>
+      )}
+
+      {/* Delete Confirmation Popup */}
+      {confirmDeleteTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="remove-saved-title"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/35 backdrop-blur-sm animate-folio-enter"
+          onClick={() => setConfirmDeleteTarget(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="folio-glass w-full max-w-sm rounded-3xl p-5 sm:p-6 space-y-4 shadow-2xl"
+          >
+            <div className="space-y-1.5 text-center">
+              <div className="mx-auto w-11 h-11 rounded-full folio-glass-button flex items-center justify-center text-red-600 dark:text-red-400 mb-2">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <h2
+                id="remove-saved-title"
+                className="text-base font-semibold text-black dark:text-white"
+              >
+                Remove from library?
+              </h2>
+              <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed">
+                Are you sure you want to remove{' '}
+                <span className="font-semibold text-black dark:text-white">
+                  {cleanWikiText(confirmDeleteTarget.title)}
+                </span>{' '}
+                from your saved books?
+              </p>
+            </div>
+            <div className="flex items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteTarget(null)}
+                className="folio-glass-button flex-1 py-2.5 px-4 rounded-full text-xs font-semibold text-black dark:text-white active:scale-95 transition-transform"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = confirmDeleteTarget;
+                  setConfirmDeleteTarget(null);
+                  onRemoveSaved(target.title, target.language);
+                }}
+                className="flex-1 py-2.5 px-4 rounded-full text-xs font-semibold bg-red-600 hover:bg-red-700 text-white active:scale-95 transition-all shadow-sm"
+              >
+                Remove
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </main>
   );

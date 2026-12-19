@@ -15,6 +15,7 @@ import { ProfileView } from './components/ProfileView';
 import { StoryOverlays } from './components/StoriesStrip';
 import { UserProfileModal } from './components/UserProfileModal';
 import { AuthModal } from './components/AuthModal';
+import { LandingView } from './components/LandingView';
 import { useCallManager } from './services/calls';
 import { startOnlinePresence, useOnlineUsers } from './services/presence';
 import { cacheStoryViewerProfile, subscribeStories, useActiveStoryAuthorUids } from './services/stories';
@@ -140,7 +141,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
     if (this.state.hasError) {
       return (
         <div className="min-h-screen bg-white dark:bg-[#0B0B0B] text-black dark:text-white flex flex-col items-center justify-center p-6 text-center space-y-4">
-          <h1 className="text-xl font-semibold">Something interrupted Folio.</h1>
+          <h1 className="text-xl font-semibold">Something interrupted Blinga Pages.</h1>
           <p className="text-xs text-neutral-500 max-w-sm">
             Please reload the page to restore your reading session.
           </p>
@@ -149,7 +150,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
             onClick={() => window.location.reload()}
             className="px-5 py-2 rounded-full text-xs font-semibold bg-black text-white dark:bg-white dark:text-black"
           >
-            Reload Folio
+            Reload Blinga Pages
           </button>
         </div>
       );
@@ -178,14 +179,16 @@ export default function App() {
     parseHashRoute(readStorage(STORAGE_KEYS.PREFS, DEFAULT_PREFERENCES).language)
   );
 
-  const [trail, setTrail] = useState<Array<{ title: string; lang: string }>>(() =>
+  const [trailState, setTrailState] = useState<{
+    items: Array<{ title: string; lang: string }>;
+    index: number;
+  }>(() =>
     route.tab === 'article' && route.articleTitle
-      ? [{ title: route.articleTitle, lang: route.articleLang }]
-      : []
+      ? { items: [{ title: route.articleTitle, lang: route.articleLang }], index: 0 }
+      : { items: [], index: -1 }
   );
-  const [trailIndex, setTrailIndex] = useState<number>(() =>
-    route.tab === 'article' && route.articleTitle ? 0 : -1
-  );
+  const trail = trailState.items;
+  const trailIndex = trailState.index;
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [randomLoading, setRandomLoading] = useState(false);
@@ -205,6 +208,7 @@ export default function App() {
   const [missingSchema, setMissingSchema] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authInitialMode, setAuthInitialMode] = useState<'login' | 'signup'>('signup');
+  const [entryView, setEntryView] = useState<'landing' | 'auth'>('landing');
 
   const [chatInitialPeer, setChatInitialPeer] = useState<HandleProfile | null>(null);
   const [threads, setThreads] = useState<ChatThread[]>([]);
@@ -333,6 +337,8 @@ export default function App() {
     } else {
       root.classList.remove('dark');
     }
+    root.dataset.font = preferences.font;
+    root.dataset.size = preferences.size;
     try {
       localStorage.setItem(STORAGE_KEYS.PREFS, JSON.stringify(preferences));
     } catch {}
@@ -430,15 +436,14 @@ export default function App() {
       });
       setLastArticle({ title: cleanTitle, language: lang });
 
-      setTrail((prevTrail) => {
-        const sliced = prevTrail.slice(0, trailIndex + 1);
+      setTrailState((prev) => {
+        const sliced = prev.items.slice(0, prev.index + 1);
         const last = sliced[sliced.length - 1];
         if (last && last.title === cleanTitle && last.lang === lang) {
-          return sliced;
+          return prev;
         }
         const updated = [...sliced, { title: cleanTitle, lang }];
-        setTrailIndex(updated.length - 1);
-        return updated;
+        return { items: updated, index: updated.length - 1 };
       });
 
       if (fromSearch) {
@@ -448,7 +453,7 @@ export default function App() {
         });
       }
     },
-    [preferences.language, preferences.soundEnabled, trailIndex]
+    [preferences.language, preferences.soundEnabled]
   );
 
   const handleGoBack = useCallback(() => {
@@ -456,7 +461,7 @@ export default function App() {
       playPaperClick(preferences.soundEnabled);
       const nextIdx = trailIndex - 1;
       const target = trail[nextIdx];
-      setTrailIndex(nextIdx);
+      setTrailState((prev) => ({ ...prev, index: nextIdx }));
       window.location.hash = `#article/${encodeURIComponent(target.lang)}/${encodeURIComponent(
         target.title
       )}`;
@@ -469,7 +474,7 @@ export default function App() {
       playPaperClick(preferences.soundEnabled);
       const nextIdx = trailIndex + 1;
       const target = trail[nextIdx];
-      setTrailIndex(nextIdx);
+      setTrailState((prev) => ({ ...prev, index: nextIdx }));
       window.location.hash = `#article/${encodeURIComponent(target.lang)}/${encodeURIComponent(
         target.title
       )}`;
@@ -529,7 +534,7 @@ export default function App() {
         return [nextItem, ...prev];
       });
     },
-    [route.articleLang, preferences.soundEnabled, savedArticles, profile, authUser]
+    [route.articleLang, savedArticles, profile, authUser]
   );
 
   const handleRemoveSaved = useCallback(
@@ -642,6 +647,7 @@ export default function App() {
 
   const handleLogout = useCallback(async () => {
     setAuthModalOpen(false);
+    setEntryView('landing');
     await logOut();
   }, []);
 
@@ -654,8 +660,34 @@ export default function App() {
     );
   }
 
-  // Compulsory Create Account / Login Gate at start
+  // Pre-login Landing Page -> Sign In / Create Account Gate -> Main App
   if (!authUser || !profile) {
+    if (entryView === 'landing' && !authUser && !missingSchema) {
+      return (
+        <AppErrorBoundary>
+          <LandingView
+            theme={preferences.theme}
+            soundEnabled={preferences.soundEnabled}
+            onToggleTheme={() =>
+              updatePreferences({
+                theme: preferences.theme === 'dark' ? 'light' : 'dark',
+              })
+            }
+            onGetStarted={() => {
+              setAuthInitialMode('signup');
+              setEntryView('auth');
+              window.scrollTo({ top: 0 });
+            }}
+            onLogin={() => {
+              setAuthInitialMode('login');
+              setEntryView('auth');
+              window.scrollTo({ top: 0 });
+            }}
+          />
+        </AppErrorBoundary>
+      );
+    }
+
     return (
       <AppErrorBoundary>
         <AuthModal
@@ -666,8 +698,12 @@ export default function App() {
           missingSchema={missingSchema}
           savedCount={savedArticles.length}
           soundEnabled={preferences.soundEnabled}
-          initialMode="signup"
+          initialMode={authInitialMode}
           onClose={() => {}}
+          onBack={() => {
+            setEntryView('landing');
+            window.scrollTo({ top: 0 });
+          }}
           onProfileUpdated={(nextProfile) => {
             setMissingSchema(false);
             setProfile(nextProfile);
@@ -690,7 +726,8 @@ export default function App() {
           route.tab === 'chat' ||
           route.tab === 'saved' ||
           route.tab === 'people' ||
-          route.tab === 'profile'
+          route.tab === 'profile' ||
+          route.tab === 'article'
         ) && (
           <Header
             activeTab={route.tab}
@@ -736,7 +773,7 @@ export default function App() {
           {route.tab === 'people' && (
             <PeopleView
               profile={profile}
-              hasFirebaseAuth={Boolean(authUser)}
+              hasAuth={Boolean(authUser)}
               incomingRequests={incomingRequests}
               outgoingRequests={outgoingRequests}
               followers={followers}
@@ -789,7 +826,6 @@ export default function App() {
               onOpenPeople={() => navigateToTab('people')}
               onDiscover={() => navigateToTab('discover')}
               onOpenStory={() => handleOpenStoryAuthor(profile.uid)}
-              onAddStory={handleOpenStoryComposer}
               onProfileUpdated={(nextProfile) => setProfile(nextProfile)}
               onLogout={handleLogout}
             />
@@ -814,30 +850,10 @@ export default function App() {
               onRecordHistory={handleRecordHistory}
               onArticleLoaded={handleArticleLoaded}
               onSendToChat={() => handleOpenSendToChat()}
+              onClose={() => navigateToTab('discover')}
             />
           )}
         </div>
-
-        {route.tab !== 'chat' && (
-          <footer className="border-t border-neutral-100 dark:border-neutral-800/80 mt-16">
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-neutral-500 dark:text-neutral-400">
-              <span>
-                Folio · An uncluttered encyclopedia reader powered by open Wikipedia knowledge
-              </span>
-              <span>
-                Content licensed under{' '}
-                <a
-                  href="https://creativecommons.org/licenses/by-sa/4.0/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="underline hover:text-black dark:hover:text-white"
-                >
-                  CC BY-SA 4.0
-                </a>
-              </span>
-            </div>
-          </footer>
-        )}
 
         <CommandSearch
           isOpen={searchOpen}
@@ -855,7 +871,7 @@ export default function App() {
           unreadCount={totalUnreadCount}
           requestCount={incomingRequests.length}
           hasActiveArticle={route.tab === 'article' && Boolean(lastArticle)}
-          hidden={keyboardOpen || storyOverlayOpen || (route.tab === 'chat' && inChatThread)}
+          hidden={keyboardOpen || storyOverlayOpen || (route.tab === 'chat' && inChatThread) || route.tab === 'article'}
           profile={profile}
           onNavigate={navigateToTab}
           onToggleChat={() =>

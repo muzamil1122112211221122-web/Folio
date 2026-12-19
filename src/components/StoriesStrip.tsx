@@ -2397,7 +2397,7 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
                     <div className="min-w-0 flex-1">
                       <p className="text-xs sm:text-sm font-semibold">Everyone</p>
                       <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                        Visible to anyone on Folio
+                        Visible to anyone on Blinga Pages
                       </p>
                     </div>
                     <span

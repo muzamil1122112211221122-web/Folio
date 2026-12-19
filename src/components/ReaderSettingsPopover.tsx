@@ -8,6 +8,7 @@ import {
 } from '../types/wiki';
 import type { UserProfile } from '../types/social';
 import { DraggableSegmentedControl } from './DraggableSegmentedControl';
+import { playPaperClick } from '../utils/sound';
 
 interface ReaderSettingsPopoverProps {
   preferences: ReaderPreferences;
@@ -22,8 +23,16 @@ export const ReaderSettingsPopover: React.FC<ReaderSettingsPopoverProps> = ({
   onUpdate,
   onLogout,
 }) => {
+  const applyUpdate = (next: Partial<ReaderPreferences>) => {
+    const willPlaySound = next.soundEnabled !== undefined ? next.soundEnabled : preferences.soundEnabled;
+    if (willPlaySound) {
+      playPaperClick(true);
+    }
+    onUpdate(next);
+  };
+
   return (
-    <div className="folio-glass w-72 p-4 rounded-2xl space-y-4 text-sm">
+    <div className="folio-glass w-[min(18rem,calc(100vw-1rem))] p-4 rounded-3xl space-y-4 text-sm shadow-[0_20px_50px_-14px_rgba(0,0,0,0.22)] dark:shadow-[0_22px_54px_-12px_rgba(0,0,0,0.68)]">
       {/* Theme Toggle */}
       <div>
         <div className="text-xs font-medium text-neutral-500 dark:text-neutral-400 mb-2">
@@ -33,12 +42,13 @@ export const ReaderSettingsPopover: React.FC<ReaderSettingsPopoverProps> = ({
           ariaLabel="Theme"
           equalWidth
           soundEnabled={preferences.soundEnabled}
-          surfaceClassName="bg-neutral-100 dark:bg-neutral-900"
+          surfaceClassName="bg-black/[0.06] dark:bg-white/[0.08]"
           pillClassName="bg-black dark:bg-white shadow-sm"
           activeTextClassName="text-white dark:text-black font-semibold"
           buttonClassName="py-1.5 px-3 text-xs"
           value={preferences.theme}
-          onChange={(theme) => onUpdate({ theme })}
+          deps={[preferences.theme, preferences.font, preferences.size]}
+          onChange={(theme) => applyUpdate({ theme })}
           options={[
             {
               id: 'light',
@@ -62,7 +72,7 @@ export const ReaderSettingsPopover: React.FC<ReaderSettingsPopoverProps> = ({
         />
       </div>
 
-      {/* Minimal Font */}
+      {/* Font Style */}
       <div>
         <div className="flex items-center gap-1.5 text-xs font-medium text-neutral-500 dark:text-neutral-400 mb-2">
           <Type className="w-3.5 h-3.5" />
@@ -72,12 +82,13 @@ export const ReaderSettingsPopover: React.FC<ReaderSettingsPopoverProps> = ({
           ariaLabel="Font style"
           equalWidth
           soundEnabled={preferences.soundEnabled}
-          surfaceClassName="bg-neutral-100 dark:bg-neutral-900"
+          surfaceClassName="bg-black/[0.06] dark:bg-white/[0.08]"
           pillClassName="bg-black dark:bg-white shadow-sm"
           activeTextClassName="text-white dark:text-black font-semibold"
           buttonClassName="py-1.5 px-3 text-xs"
           value={preferences.font}
-          onChange={(font) => onUpdate({ font })}
+          deps={[preferences.font, preferences.size]}
+          onChange={(font) => applyUpdate({ font })}
           options={[
             { id: 'jakarta', label: 'Jakarta Sans' },
             { id: 'dm', label: 'DM Sans' },
@@ -94,12 +105,13 @@ export const ReaderSettingsPopover: React.FC<ReaderSettingsPopoverProps> = ({
           ariaLabel="Text size"
           equalWidth
           soundEnabled={preferences.soundEnabled}
-          surfaceClassName="bg-neutral-100 dark:bg-neutral-900"
+          surfaceClassName="bg-black/[0.06] dark:bg-white/[0.08]"
           pillClassName="bg-black dark:bg-white shadow-sm"
           activeTextClassName="text-white dark:text-black font-semibold"
           buttonClassName="py-1.5 px-2 text-xs"
           value={preferences.size}
-          onChange={(size) => onUpdate({ size })}
+          deps={[preferences.font, preferences.size]}
+          onChange={(size) => applyUpdate({ size })}
           options={[
             { id: 'sm', label: 'Small' },
             { id: 'md', label: 'Medium' },
@@ -118,8 +130,8 @@ export const ReaderSettingsPopover: React.FC<ReaderSettingsPopoverProps> = ({
           type="button"
           role="switch"
           aria-checked={preferences.soundEnabled}
-          onClick={() => onUpdate({ soundEnabled: !preferences.soundEnabled })}
-          className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+          onClick={() => applyUpdate({ soundEnabled: !preferences.soundEnabled })}
+          className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors cursor-pointer ${
             preferences.soundEnabled
               ? 'bg-black dark:bg-white'
               : 'bg-neutral-300 dark:bg-neutral-700'
@@ -138,17 +150,17 @@ export const ReaderSettingsPopover: React.FC<ReaderSettingsPopoverProps> = ({
       {/* Encyclopedia Edition Language */}
       <div>
         <label
-          htmlFor="folio-global-lang"
+          htmlFor="blinga-global-lang"
           className="flex items-center gap-1.5 text-xs font-medium text-neutral-500 dark:text-neutral-400 mb-2"
         >
           <Globe className="w-3.5 h-3.5" />
           <span>Edition</span>
         </label>
         <select
-          id="folio-global-lang"
+          id="blinga-global-lang"
           value={preferences.language}
-          onChange={(e) => onUpdate({ language: e.target.value })}
-          className="w-full px-3 py-2 rounded-xl text-xs font-medium bg-neutral-100 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/20 dark:focus:ring-white/20"
+          onChange={(e) => applyUpdate({ language: e.target.value })}
+          className="w-full px-3 py-2 rounded-xl text-xs font-medium bg-black/[0.05] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/20 dark:focus:ring-white/20"
         >
           {SUPPORTED_LANGUAGES.map((l) => (
             <option key={l.code} value={l.code}>

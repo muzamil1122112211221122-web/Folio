@@ -5,16 +5,37 @@
   :root {
     --font-minimal: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-minimal-alt: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-active: var(--font-minimal);
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
   }
 
+  html[data-font='dm'] {
+    --font-active: var(--font-minimal-alt);
+  }
+
+  html[data-font='jakarta'] {
+    --font-active: var(--font-minimal);
+  }
+
+  html[data-size='sm'] {
+    font-size: 14.5px;
+  }
+
+  html[data-size='md'] {
+    font-size: 16px;
+  }
+
+  html[data-size='lg'] {
+    font-size: 17.5px;
+  }
+
   html {
-    font-family: var(--font-minimal);
+    font-family: var(--font-active);
     scroll-behavior: smooth;
   }
 
   body {
-    font-family: var(--font-minimal);
+    font-family: var(--font-active);
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -31,7 +52,7 @@
 
 .font-display,
 .font-sans-ui {
-  font-family: var(--font-minimal);
+  font-family: var(--font-active);
 }
 
 .font-minimal-alt {
@@ -145,6 +166,36 @@
     0 0 0 1px rgba(234, 179, 8, 0.16),
     0 8px 22px -4px rgba(0, 0, 0, 0.45);
   color: #FEF9C3;
+  isolation: isolate;
+  -webkit-transform: translateZ(0);
+  transform: translateZ(0);
+}
+
+.folio-glass-dark {
+  background-color: #000000;
+  -webkit-backdrop-filter: blur(20px) saturate(185%);
+  backdrop-filter: blur(20px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 0 0 1px rgba(0, 0, 0, 0.6),
+    0 10px 26px -6px rgba(0, 0, 0, 0.48);
+  color: #FFFFFF;
+  isolation: isolate;
+  -webkit-transform: translateZ(0);
+  transform: translateZ(0);
+}
+
+.dark .folio-glass-dark {
+  background-color: #000000;
+  -webkit-backdrop-filter: blur(20px) saturate(185%);
+  backdrop-filter: blur(20px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 0 0 1px rgba(0, 0, 0, 0.75),
+    0 12px 28px -6px rgba(0, 0, 0, 0.7);
+  color: #FFFFFF;
   isolation: isolate;
   -webkit-transform: translateZ(0);
   transform: translateZ(0);
@@ -335,6 +386,42 @@
   animation: folioPopupSpring 260ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
+@keyframes folioSettingsOpen {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) scale(0.84);
+  }
+  62% {
+    opacity: 1;
+    transform: translate3d(0, 2px, 0) scale(1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes folioSettingsClose {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -8px, 0) scale(0.9);
+  }
+}
+
+.animate-settings-open {
+  transform-origin: top right;
+  animation: folioSettingsOpen 280ms cubic-bezier(0.22, 1.15, 0.36, 1) both;
+}
+
+.animate-settings-close {
+  transform-origin: top right;
+  animation: folioSettingsClose 160ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
 @keyframes folioMsgPopSent {
   0% {
     opacity: 0;
@@ -419,7 +506,7 @@
 
 /* Minimal Modern Article Prose */
 .folio-prose {
-  font-family: var(--font-minimal);
+  font-family: var(--font-active);
   line-height: 1.75;
   overflow-wrap: break-word;
   letter-spacing: -0.005em;
@@ -446,7 +533,7 @@
 }
 
 .folio-prose h2 {
-  font-family: var(--font-minimal);
+  font-family: var(--font-active);
   font-size: 1.4rem;
   font-weight: 600;
   line-height: 1.25;
@@ -463,7 +550,7 @@
 }
 
 .folio-prose h3 {
-  font-family: var(--font-minimal);
+  font-family: var(--font-active);
   font-size: 1.125rem;
   font-weight: 600;
   line-height: 1.35;
@@ -475,7 +562,7 @@
 
 .folio-prose h4,
 .folio-prose h5 {
-  font-family: var(--font-minimal);
+  font-family: var(--font-active);
   font-size: 0.975rem;
   font-weight: 600;
   margin-top: 1.5rem;
@@ -576,7 +663,7 @@
 .folio-prose table {
   width: 100%;
   border-collapse: collapse;
-  font-family: var(--font-minimal);
+  font-family: var(--font-active);
   font-size: 0.85rem;
   line-height: 1.5;
   text-align: left;

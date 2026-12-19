@@ -40,7 +40,6 @@ interface LiquidGlassButtonProps {
   type?: 'button' | 'submit';
   disabled?: boolean;
   ariaLabel?: string;
-  compact?: boolean;
   className: string;
   onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
   children: React.ReactNode;
@@ -50,7 +49,6 @@ function LiquidGlassButton({
   type = 'button',
   disabled = false,
   ariaLabel,
-  compact = false,
   className,
   onClick,
   children,
@@ -104,7 +102,6 @@ interface ProfileViewProps {
   onOpenPeople: () => void;
   onDiscover: () => void;
   onOpenStory?: () => void;
-  onAddStory?: () => void;
   onProfileUpdated: (next: UserProfile) => void;
   onLogout: () => void;
 }
@@ -150,7 +147,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onOpenPeople,
   onDiscover,
   onOpenStory,
-  onAddStory,
   onProfileUpdated,
   onLogout,
 }) => {
@@ -551,7 +547,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </p>
           ) : (
             <p className="text-xs text-neutral-400 dark:text-neutral-500">
-              Curious reader on Folio.
+              Curious reader on Blinga Pages.
             </p>
           )}
         </div>
@@ -588,7 +584,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </LiquidGlassButton>
 
           <LiquidGlassButton
-            compact
             onClick={onLogout}
             ariaLabel="Log out"
             className="folio-glass-button py-2 px-3.5 rounded-full text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:text-black dark:hover:text-white flex items-center justify-center gap-1.5"
@@ -647,7 +642,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </LiquidGlassButton>
                 {avatarUrl && (
                   <LiquidGlassButton
-                    compact
                     disabled={uploadingDp}
                     onClick={() => void handleRemoveDp()}
                     ariaLabel="Remove profile photo"
@@ -764,7 +758,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   return (
                     <LiquidGlassButton
                       key={tag}
-                      compact
                       onClick={() => setPronouns(selected ? '' : tag)}
                       className={`px-3 py-1 rounded-full text-xs font-medium ${
                         selected
@@ -812,7 +805,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   return (
                     <LiquidGlassButton
                       key={opt}
-                      compact
                       onClick={() => {
                         setCustomGenderMode(false);
                         setGender(selected ? '' : opt);
@@ -828,7 +820,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   );
                 })}
                 <LiquidGlassButton
-                  compact
                   onClick={() => {
                     setCustomGenderMode(true);
                     if ((GENDER_PRESETS as readonly string[]).includes(gender)) {

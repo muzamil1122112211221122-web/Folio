@@ -756,29 +756,75 @@ export async function updateAccountProfile(params: {
     // Non-fatal auth metadata sync
   }
 
-  // Propagate handle / name / color updates to existing chats
-  try {
-    await supabase
-      .from('chats')
-      .update({
-        handle_a: cleanHandle,
-        display_name_a: displayName,
-        avatar_color_a: avatarColor,
-      })
-      .eq('uid_a', params.uid);
+  // Clean up stale handle-login alias if handle changed
+  if (handleChanged && params.previousHandle) {
+    const oldHandle = normalizeHandle(params.previousHandle);
+    if (oldHandle && oldHandle !== cleanHandle) {
+      try {
+        await supabase.storage.from('chat-media').remove([`handle-login/${oldHandle}.json`]);
+      } catch {
+        // Non-fatal stale alias cleanup
+      }
+    }
+  }
 
-    await supabase
-      .from('chats')
-      .update({
-        handle_b: cleanHandle,
-        display_name_b: displayName,
-        avatar_color_b: avatarColor,
-      })
-      .eq('uid_b', params.uid);
+  // Propagate handle / name / color updates to existing chats, follows, and friend requests
+  try {
+    await Promise.allSettled([
+      supabase
+        .from('chats')
+        .update({
+          handle_a: cleanHandle,
+          display_name_a: displayName,
+          avatar_color_a: avatarColor,
+        })
+        .eq('uid_a', params.uid),
+      supabase
+        .from('chats')
+        .update({
+          handle_b: cleanHandle,
+          display_name_b: displayName,
+          avatar_color_b: avatarColor,
+        })
+        .eq('uid_b', params.uid),
+      supabase
+        .from('follows')
+        .update({
+          follower_handle: cleanHandle,
+          follower_display_name: displayName,
+          follower_avatar_color: avatarColor,
+        })
+        .eq('follower_uid', params.uid),
+      supabase
+        .from('follows')
+        .update({
+          following_handle: cleanHandle,
+          following_display_name: displayName,
+          following_avatar_color: avatarColor,
+        })
+        .eq('following_uid', params.uid),
+      supabase
+        .from('friend_requests')
+        .update({
+          from_handle: cleanHandle,
+          from_display_name: displayName,
+          from_avatar_color: avatarColor,
+        })
+        .eq('from_uid', params.uid),
+      supabase
+        .from('friend_requests')
+        .update({
+          to_handle: cleanHandle,
+          to_display_name: displayName,
+          to_avatar_color: avatarColor,
+        })
+        .eq('to_uid', params.uid),
+    ]);
 
     emitLocalSync('folio-chat-sync');
+    emitLocalSync('folio-social-sync');
   } catch {
-    // Non-fatal chat metadata propagation
+    // Non-fatal metadata propagation
   }
 
   return data
@@ -1728,12 +1774,17 @@ export async function deleteMessageForEveryone(params: {
         )
       : 'Message unsent';
 
+    const updatePayload: Record<string, unknown> = {
+      last_message_text: preview.slice(0, 500),
+      last_message_kind: top?.kind === 'article' ? 'article' : 'text',
+    };
+    if (top?.created_at) {
+      updatePayload.last_message_at = top.created_at;
+    }
+
     await supabase
       .from('chats')
-      .update({
-        last_message_text: preview.slice(0, 500),
-        last_message_kind: top?.kind === 'article' ? 'article' : 'text',
-      })
+      .update(updatePayload)
       .eq('chat_id', chatId);
 
     emitLocalSync('folio-chat-sync', { chatId });
@@ -1751,6 +1802,215 @@ export async function markChatAsRead(thread: ChatThread, myUid: string): Promise
 
   if (!error) {
     emitLocalSync('folio-chat-sync', { chatId: thread.chatId });
+  }
+}
+
+// --- Chat Read Receipts ("Seen X ago") ---
+
+export interface ChatReadReceipt {
+  uid: string;
+  lastReadMessageId?: string;
+  lastReadAt: number;
+}
+
+export type ChatReadReceiptsMap = Record<string, ChatReadReceipt>;
+
+const CHAT_READ_STORAGE_PREFIX = 'folio_chat_read_v1_';
+const CHAT_READ_FOLDER = 'chat-read';
+const activeReadChannels = new Map<string, ReturnType<typeof supabase.channel>>();
+const readChannelReady = new Set<string>();
+const pendingReadBroadcast = new Map<string, ChatReadReceipt>();
+
+function readLocalReadReceipts(chatId: string): ChatReadReceiptsMap {
+  try {
+    const raw = localStorage.getItem(`${CHAT_READ_STORAGE_PREFIX}${chatId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as ChatReadReceiptsMap) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalReadReceipts(chatId: string, map: ChatReadReceiptsMap): void {
+  try {
+    localStorage.setItem(`${CHAT_READ_STORAGE_PREFIX}${chatId}`, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function mergeReceipt(
+  current: ChatReadReceiptsMap,
+  incoming: ChatReadReceipt
+): { map: ChatReadReceiptsMap; changed: boolean } {
+  if (!incoming.uid || !Number.isFinite(incoming.lastReadAt) || incoming.lastReadAt <= 0) {
+    return { map: current, changed: false };
+  }
+  const prev = current[incoming.uid];
+  if (
+    prev &&
+    prev.lastReadAt > incoming.lastReadAt
+  ) {
+    return { map: current, changed: false };
+  }
+  if (
+    prev &&
+    prev.lastReadAt === incoming.lastReadAt &&
+    prev.lastReadMessageId === incoming.lastReadMessageId
+  ) {
+    return { map: current, changed: false };
+  }
+  return {
+    map: {
+      ...current,
+      [incoming.uid]: incoming,
+    },
+    changed: true,
+  };
+}
+
+export function subscribeChatReadReceipts(
+  chatId: string,
+  peerUid: string,
+  onData: (receipts: ChatReadReceiptsMap) => void
+): Unsubscribe {
+  let active = true;
+  let currentMap: ChatReadReceiptsMap = readLocalReadReceipts(chatId);
+  onData(currentMap);
+
+  const loadPeerRemote = async () => {
+    if (!peerUid) return;
+    try {
+      const path = `${CHAT_READ_FOLDER}/${chatId}/${peerUid}.json`;
+      const { data: urlData } = supabase.storage.from('chat-media').getPublicUrl(path);
+      if (!urlData?.publicUrl) return;
+      const sep = urlData.publicUrl.includes('?') ? '&' : '?';
+      const res = await fetch(`${urlData.publicUrl}${sep}t=${Date.now()}`, {
+        cache: 'no-store',
+      });
+      if (!active || !res.ok) return;
+      const parsed = (await res.json()) as Partial<ChatReadReceipt>;
+      const incoming: ChatReadReceipt = {
+        uid: String(parsed?.uid || peerUid),
+        lastReadMessageId: parsed?.lastReadMessageId ? String(parsed.lastReadMessageId) : undefined,
+        lastReadAt: Number(parsed?.lastReadAt || 0),
+      };
+      const merged = mergeReceipt(readLocalReadReceipts(chatId), incoming);
+      if (merged.changed) {
+        currentMap = merged.map;
+        writeLocalReadReceipts(chatId, currentMap);
+        onData(currentMap);
+      }
+    } catch {
+      // Ignore missing read receipt file
+    }
+  };
+
+  void loadPeerRemote();
+  const poll = window.setInterval(() => void loadPeerRemote(), 15_000);
+
+  const onSync = (e: Event) => {
+    const detail = (e as CustomEvent<{ chatId?: string }>).detail;
+    if (!detail?.chatId || detail.chatId === chatId) {
+      currentMap = readLocalReadReceipts(chatId);
+      onData(currentMap);
+    }
+  };
+  window.addEventListener('folio-read-receipt-sync', onSync);
+
+  const channel = supabase
+    .channel(`read_receipts_${chatId}`)
+    .on('broadcast', { event: 'read' }, ({ payload }) => {
+      if (!active || !payload || typeof payload !== 'object') return;
+      const p = payload as Partial<ChatReadReceipt>;
+      if (!p.uid) return;
+      const incoming: ChatReadReceipt = {
+        uid: String(p.uid),
+        lastReadMessageId: p.lastReadMessageId ? String(p.lastReadMessageId) : undefined,
+        lastReadAt: Number(p.lastReadAt || Date.now()),
+      };
+      const merged = mergeReceipt(readLocalReadReceipts(chatId), incoming);
+      if (merged.changed) {
+        currentMap = merged.map;
+        writeLocalReadReceipts(chatId, currentMap);
+        onData(currentMap);
+      }
+    })
+    .subscribe((status) => {
+      if (status === 'SUBSCRIBED') {
+        readChannelReady.add(chatId);
+        void loadPeerRemote();
+        const queued = pendingReadBroadcast.get(chatId);
+        if (queued) {
+          pendingReadBroadcast.delete(chatId);
+          void channel.send({
+            type: 'broadcast',
+            event: 'read',
+            payload: queued,
+          });
+        }
+      } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        readChannelReady.delete(chatId);
+      }
+    });
+
+  activeReadChannels.set(chatId, channel);
+
+  return () => {
+    active = false;
+    window.clearInterval(poll);
+    window.removeEventListener('folio-read-receipt-sync', onSync);
+    readChannelReady.delete(chatId);
+    pendingReadBroadcast.delete(chatId);
+    if (activeReadChannels.get(chatId) === channel) {
+      activeReadChannels.delete(chatId);
+    }
+    void supabase.removeChannel(channel);
+  };
+}
+
+export async function markChatReadReceipt(params: {
+  chatId: string;
+  myUid: string;
+  lastReadMessageId?: string;
+}): Promise<void> {
+  const { chatId, myUid, lastReadMessageId } = params;
+  if (!chatId || !myUid) return;
+  const receipt: ChatReadReceipt = {
+    uid: myUid,
+    lastReadMessageId,
+    lastReadAt: Date.now(),
+  };
+
+  const merged = mergeReceipt(readLocalReadReceipts(chatId), receipt);
+  if (merged.changed) {
+    writeLocalReadReceipts(chatId, merged.map);
+    emitLocalSync('folio-read-receipt-sync', { chatId });
+  }
+
+  const channel = activeReadChannels.get(chatId);
+  if (channel && readChannelReady.has(chatId)) {
+    void channel.send({
+      type: 'broadcast',
+      event: 'read',
+      payload: receipt,
+    });
+  } else {
+    pendingReadBroadcast.set(chatId, receipt);
+  }
+
+  try {
+    const blob = new Blob([JSON.stringify(receipt)], { type: 'application/json' });
+    await supabase.storage
+      .from('chat-media')
+      .upload(`${CHAT_READ_FOLDER}/${chatId}/${myUid}.json`, blob, {
+        contentType: 'application/json',
+        upsert: true,
+        cacheControl: '0',
+      });
+  } catch {
+    // Graceful fallback if storage upload fails transiently
   }
 }
 
@@ -1811,14 +2071,36 @@ export async function sendChatMessage(params: {
       throwIfMissingSchema(createChatErr);
       throw new Error(createChatErr.message);
     }
-  } else {
+  }
+
+  // Insert message before updating an existing chat thread summary so a failed insert
+  // never leaves last_message_text / unread_count out of sync
+  const { error: msgErr } = await supabase.from('messages').insert({
+    chat_id: chatId,
+    sender_uid: me.uid,
+    sender_handle: me.handle,
+    kind,
+    text: cleanText,
+    article_title: article ? article.title.slice(0, 300) : '',
+    article_lang: article ? (article.language || 'en').slice(0, 12) : '',
+    article_description: article ? (article.description || '').slice(0, 400) : '',
+    article_extract: article ? (article.extract || '').slice(0, 600) : '',
+    article_thumbnail: article ? (article.thumbnail || '').slice(0, 500) : '',
+  });
+
+  if (msgErr) {
+    throwIfMissingSchema(msgErr);
+    throw new Error(msgErr.message);
+  }
+
+  if (existingChat) {
     const nextUnreadCount = isSelfChat
       ? 0
       : existingChat.unread_by_uid === peer.uid
       ? Math.min(Number(existingChat.unread_count || 0) + 1, 10000)
       : 1;
 
-    const { error: updateChatErr } = await supabase
+    await supabase
       .from('chats')
       .update({
         last_message_text: previewText.slice(0, 500),
@@ -1841,29 +2123,6 @@ export async function sendChatMessage(params: {
           : me.avatarColor,
       })
       .eq('chat_id', chatId);
-
-    if (updateChatErr) {
-      throwIfMissingSchema(updateChatErr);
-      throw new Error(updateChatErr.message);
-    }
-  }
-
-  const { error: msgErr } = await supabase.from('messages').insert({
-    chat_id: chatId,
-    sender_uid: me.uid,
-    sender_handle: me.handle,
-    kind,
-    text: cleanText,
-    article_title: article ? article.title.slice(0, 300) : '',
-    article_lang: article ? (article.language || 'en').slice(0, 12) : '',
-    article_description: article ? (article.description || '').slice(0, 400) : '',
-    article_extract: article ? (article.extract || '').slice(0, 600) : '',
-    article_thumbnail: article ? (article.thumbnail || '').slice(0, 500) : '',
-  });
-
-  if (msgErr) {
-    throwIfMissingSchema(msgErr);
-    throw new Error(msgErr.message);
   }
 
   emitLocalSync('folio-chat-sync', { chatId });
@@ -1931,9 +2190,10 @@ export async function publishPublicReaderShelf(params: {
     const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
     await supabase.storage
       .from('chat-media')
-      .upload(`${READER_PROFILES_FOLDER}/${params.uid}/${Date.now()}.json`, blob, {
+      .upload(`${READER_PROFILES_FOLDER}/${params.uid}/latest.json`, blob, {
         contentType: 'application/json',
-        upsert: false,
+        upsert: true,
+        cacheControl: '0',
       });
   } catch {
     // Graceful fallback if storage bucket unavailable
@@ -1968,32 +2228,46 @@ export async function fetchPublicReaderShelf(
   let remoteShelf: PublicReaderShelf | null = null;
 
   try {
-    const { data: files, error } = await supabase.storage
-      .from('chat-media')
-      .list(`${READER_PROFILES_FOLDER}/${targetUid}`, {
-        limit: 1,
-        sortBy: { column: 'created_at', order: 'desc' },
+    const latestPath = `${READER_PROFILES_FOLDER}/${targetUid}/latest.json`;
+    const { data: latestUrlData } = supabase.storage.from('chat-media').getPublicUrl(latestPath);
+    if (latestUrlData?.publicUrl) {
+      const sep = latestUrlData.publicUrl.includes('?') ? '&' : '?';
+      const res = await fetch(`${latestUrlData.publicUrl}${sep}t=${Date.now()}`, {
+        cache: 'no-store',
       });
-
-    const latestFile = !error && files && files.length > 0 ? files[0] : null;
-    if (latestFile?.name) {
-      const path = `${READER_PROFILES_FOLDER}/${targetUid}/${latestFile.name}`;
-      const { data: urlData } = supabase.storage.from('chat-media').getPublicUrl(path);
-      if (urlData?.publicUrl) {
-        const sep = urlData.publicUrl.includes('?') ? '&' : '?';
-        const res = await fetch(`${urlData.publicUrl}${sep}t=${Date.now()}`, {
-          cache: 'no-store',
-        });
-        if (res.ok) {
-          remoteShelf = (await res.json()) as PublicReaderShelf;
-        }
+      if (res.ok) {
+        remoteShelf = (await res.json()) as PublicReaderShelf;
       }
-      if (!remoteShelf) {
-        const { data: blob, error: dlErr } = await supabase.storage
-          .from('chat-media')
-          .download(path);
-        if (!dlErr && blob) {
-          remoteShelf = JSON.parse(await blob.text()) as PublicReaderShelf;
+    }
+
+    if (!remoteShelf) {
+      const { data: files, error } = await supabase.storage
+        .from('chat-media')
+        .list(`${READER_PROFILES_FOLDER}/${targetUid}`, {
+          limit: 1,
+          sortBy: { column: 'created_at', order: 'desc' },
+        });
+
+      const latestFile = !error && files && files.length > 0 ? files[0] : null;
+      if (latestFile?.name) {
+        const path = `${READER_PROFILES_FOLDER}/${targetUid}/${latestFile.name}`;
+        const { data: urlData } = supabase.storage.from('chat-media').getPublicUrl(path);
+        if (urlData?.publicUrl) {
+          const sep = urlData.publicUrl.includes('?') ? '&' : '?';
+          const res = await fetch(`${urlData.publicUrl}${sep}t=${Date.now()}`, {
+            cache: 'no-store',
+          });
+          if (res.ok) {
+            remoteShelf = (await res.json()) as PublicReaderShelf;
+          }
+        }
+        if (!remoteShelf) {
+          const { data: blob, error: dlErr } = await supabase.storage
+            .from('chat-media')
+            .download(path);
+          if (!dlErr && blob) {
+            remoteShelf = JSON.parse(await blob.text()) as PublicReaderShelf;
+          }
         }
       }
     }
