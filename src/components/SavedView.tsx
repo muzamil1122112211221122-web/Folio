@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { ArrowRight, Bookmark, History, Trash2 } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { ArrowRight, BookOpen, History, Library, Search, Trash2 } from 'lucide-react';
 import { HistoryArticleItem, SavedArticleItem } from '../types/wiki';
 import { cleanWikiText } from '../utils/text';
 import { DraggableSegmentedControl } from './DraggableSegmentedControl';
@@ -32,15 +32,23 @@ export const SavedView: React.FC<SavedViewProps> = ({
       h.title.toLowerCase().includes(q) || (h.description || '').toLowerCase().includes(q)
   );
 
+  const coverThumbs = useMemo(
+    () => saved.map((s) => s.thumbnail).filter((url): url is string => Boolean(url)).slice(0, 4),
+    [saved]
+  );
+  const latestSaved = saved[0] || null;
+
   return (
-    <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-8">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-neutral-200 dark:border-neutral-800 pb-6">
-        <div className="space-y-1">
-          <div className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
-            Personal Library
+    <main className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 pt-20 sm:pt-24 pb-28 space-y-6">
+      {/* Top Playlist Header Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-0.5">
+          <div className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-500 dark:text-neutral-400">
+            <Library className="w-3.5 h-3.5" />
+            <span>Your Collection</span>
           </div>
-          <h1 className="font-sans-ui text-2xl sm:text-3xl font-semibold text-neutral-900 dark:text-white">
-            Saved &amp; Reading History
+          <h1 className="font-sans-ui text-2xl sm:text-3xl font-semibold tracking-tight text-neutral-900 dark:text-white">
+            Library
           </h1>
         </div>
 
@@ -56,8 +64,8 @@ export const SavedView: React.FC<SavedViewProps> = ({
                 id: 'bookmarks',
                 label: (
                   <>
-                    <Bookmark className="w-3.5 h-3.5" />
-                    <span>Saved ({saved.length})</span>
+                    <BookOpen className="w-3.5 h-3.5" />
+                    <span>Books ({saved.length})</span>
                   </>
                 ),
               },
@@ -75,15 +83,74 @@ export const SavedView: React.FC<SavedViewProps> = ({
         </div>
       </div>
 
+      {/* Playlist Hero Card for Saved Books */}
+      {tab === 'bookmarks' && saved.length > 0 && !q && (
+        <div className="folio-glass rounded-3xl p-4 sm:p-5 flex items-center gap-4 sm:gap-5">
+          <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden shrink-0 bg-neutral-100 dark:bg-neutral-800 ring-1 ring-black/5 dark:ring-white/10 shadow-sm">
+            {coverThumbs.length >= 4 ? (
+              <div className="grid grid-cols-2 grid-rows-2 w-full h-full">
+                {coverThumbs.map((src, idx) => (
+                  <img
+                    key={`${src}-${idx}`}
+                    src={src}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                ))}
+              </div>
+            ) : coverThumbs[0] ? (
+              <img
+                src={coverThumbs[0]}
+                alt=""
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-yellow-300/60 to-amber-500/40 dark:from-yellow-400/20 dark:to-neutral-800">
+                <Library className="w-8 h-8 text-neutral-800 dark:text-neutral-200" />
+              </div>
+            )}
+          </div>
+
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+              Reading Playlist
+            </p>
+            <h2 className="text-lg sm:text-xl font-semibold text-black dark:text-white truncate">
+              Saved Books
+            </h2>
+            <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
+              {saved.length} {saved.length === 1 ? 'article saved' : 'articles saved'}
+              {latestSaved ? ` · Latest: ${cleanWikiText(latestSaved.title)}` : ''}
+            </p>
+          </div>
+
+          {latestSaved && (
+            <button
+              type="button"
+              onClick={() => onOpenArticle(latestSaved.title, latestSaved.language)}
+              className="folio-glass-yellow px-4 py-2 rounded-full text-xs font-semibold shrink-0 hidden sm:inline-flex items-center gap-1.5 active:scale-95 transition-transform"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>Read</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Filter & Clear */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <input
-          type="text"
-          value={filterText}
-          onChange={(e) => setFilterText(e.target.value)}
-          placeholder={`Filter ${tab === 'bookmarks' ? 'saved articles' : 'reading history'}…`}
-          className="folio-glass w-full sm:max-w-xs px-4 py-2 rounded-full text-sm text-black dark:text-white placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-black/20 dark:focus:ring-white/20"
-        />
+        <div className="relative w-full sm:max-w-xs">
+          <Search className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
+          <input
+            type="text"
+            value={filterText}
+            onChange={(e) => setFilterText(e.target.value)}
+            placeholder={`Search ${tab === 'bookmarks' ? 'saved books' : 'reading history'}…`}
+            className="folio-glass-subtle w-full pl-9 pr-4 py-2 rounded-full text-sm text-black dark:text-white placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-black/20 dark:focus:ring-white/20"
+          />
+        </div>
 
         {tab === 'history' && history.length > 0 && (
           <button
@@ -97,60 +164,69 @@ export const SavedView: React.FC<SavedViewProps> = ({
         )}
       </div>
 
-      {/* Bookmarks List */}
+      {/* Saved Books Playlist */}
       {tab === 'bookmarks' && (
         <>
           {filteredSaved.length === 0 ? (
-            <div className="folio-glass py-16 text-center space-y-2 rounded-2xl">
+            <div className="folio-glass py-16 px-6 text-center space-y-2 rounded-3xl">
+              <div className="mx-auto w-12 h-12 rounded-2xl bg-black/5 dark:bg-white/10 flex items-center justify-center text-neutral-500 dark:text-neutral-400">
+                <Library className="w-6 h-6" />
+              </div>
               <p className="font-semibold text-base text-black dark:text-white">
-                {saved.length === 0 ? 'No saved articles yet.' : 'No matching bookmarks.'}
+                {saved.length === 0 ? 'Your library is empty.' : 'No matching books found.'}
               </p>
-              <p className="text-sm text-neutral-500 dark:text-neutral-400">
-                Bookmark any article while reading to keep it in your personal library.
+              <p className="text-sm text-neutral-500 dark:text-neutral-400 max-w-sm mx-auto">
+                Save any article while reading and it will appear here in your playlist with its cover photo.
               </p>
             </div>
           ) : (
-            <div className="space-y-3">
-              {filteredSaved.map((item) => (
+            <div className="space-y-2.5">
+              {filteredSaved.map((item, idx) => (
                 <div
                   key={`${item.language}:${item.title}`}
-                  className="folio-glass p-4 rounded-2xl flex items-start justify-between gap-6"
+                  className="folio-glass p-2.5 sm:p-3 rounded-2xl flex items-center gap-3 group hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors"
                 >
                   <button
                     type="button"
                     onClick={() => onOpenArticle(item.title, item.language)}
-                    className="flex items-start gap-4 text-left group min-w-0 flex-1 active:scale-[0.99] transition-transform"
+                    className="flex items-center gap-3 text-left min-w-0 flex-1 active:scale-[0.99] transition-transform"
                   >
-                    {item.thumbnail && (
+                    <span className="w-6 text-center text-xs font-medium text-neutral-400 tabular-nums shrink-0 hidden min-[420px]:inline-block">
+                      {String(idx + 1).padStart(2, '0')}
+                    </span>
+
+                    {item.thumbnail ? (
                       <img
                         src={item.thumbnail}
-                        alt=""
+                        alt={cleanWikiText(item.title)}
                         referrerPolicy="no-referrer"
-                        className="w-16 h-16 rounded-xl object-cover shrink-0 bg-neutral-100 dark:bg-neutral-800"
+                        className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl object-cover shrink-0 bg-neutral-100 dark:bg-neutral-800 ring-1 ring-black/5 dark:ring-white/10"
                       />
+                    ) : (
+                      <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl bg-gradient-to-br from-neutral-200 to-neutral-100 dark:from-neutral-800 dark:to-neutral-900 ring-1 ring-black/5 dark:ring-white/10 flex items-center justify-center shrink-0 font-semibold text-lg text-neutral-600 dark:text-neutral-300">
+                        {cleanWikiText(item.title).charAt(0).toUpperCase()}
+                      </div>
                     )}
-                    <div className="min-w-0 space-y-1">
-                      <div className="font-semibold text-lg text-black dark:text-white group-hover:underline transition-colors truncate">
+
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="font-semibold text-[15px] sm:text-base text-black dark:text-white group-hover:underline truncate">
                         {cleanWikiText(item.title)}
                       </div>
-                      <div className="text-xs text-neutral-500 dark:text-neutral-400">
-                        <span>{item.language.toUpperCase()} Edition</span>
-                        <span aria-hidden="true"> · </span>
-                        <span>Saved {new Date(item.savedAt).toLocaleDateString()}</span>
+                      <div className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
+                        {item.language.toUpperCase()}
+                        {item.description || item.extract
+                          ? ` · ${cleanWikiText(item.description || item.extract)}`
+                          : ` · Saved ${new Date(item.savedAt).toLocaleDateString()}`}
                       </div>
-                      {(item.description || item.extract) && (
-                        <p className="text-sm text-neutral-600 dark:text-neutral-400 line-clamp-2">
-                          {cleanWikiText(item.description || item.extract)}
-                        </p>
-                      )}
                     </div>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => onRemoveSaved(item.title, item.language)}
-                    aria-label={`Remove ${item.title} from saved`}
-                    className="folio-glass-pill p-2 rounded-full text-neutral-500 hover:text-red-600 dark:hover:text-red-400 transition-colors shrink-0"
+                    aria-label={`Remove ${item.title} from library`}
+                    title="Remove from library"
+                    className="folio-glass-pill w-9 h-9 rounded-full flex items-center justify-center text-neutral-500 hover:text-red-600 dark:hover:text-red-400 transition-colors shrink-0 active:scale-95"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -161,11 +237,11 @@ export const SavedView: React.FC<SavedViewProps> = ({
         </>
       )}
 
-      {/* History List */}
+      {/* History Playlist */}
       {tab === 'history' && (
         <>
           {filteredHistory.length === 0 ? (
-            <div className="folio-glass py-16 text-center space-y-2 rounded-2xl">
+            <div className="folio-glass py-16 px-6 text-center space-y-2 rounded-3xl">
               <p className="font-semibold text-base text-black dark:text-white">
                 {history.length === 0 ? 'Your reading history is empty.' : 'No matching history.'}
               </p>
@@ -175,28 +251,31 @@ export const SavedView: React.FC<SavedViewProps> = ({
             </div>
           ) : (
             <div className="space-y-2.5">
-              {filteredHistory.map((item) => (
+              {filteredHistory.map((item, idx) => (
                 <button
                   key={`${item.language}:${item.title}:${item.visitedAt}`}
                   type="button"
                   onClick={() => onOpenArticle(item.title, item.language)}
-                  className="folio-glass w-full p-3.5 flex items-center justify-between gap-4 text-left group rounded-2xl transition-all active:scale-[0.99]"
+                  className="folio-glass w-full p-2.5 sm:p-3 flex items-center justify-between gap-3 text-left group rounded-2xl transition-all active:scale-[0.99]"
                 >
-                  <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-6 text-center text-xs font-medium text-neutral-400 tabular-nums shrink-0 hidden min-[420px]:inline-block">
+                      {String(idx + 1).padStart(2, '0')}
+                    </span>
                     {item.thumbnail ? (
                       <img
                         src={item.thumbnail}
-                        alt=""
+                        alt={cleanWikiText(item.title)}
                         referrerPolicy="no-referrer"
-                        className="w-11 h-11 rounded-lg object-cover shrink-0 bg-neutral-100 dark:bg-neutral-800"
+                        className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl object-cover shrink-0 bg-neutral-100 dark:bg-neutral-800 ring-1 ring-black/5 dark:ring-white/10"
                       />
                     ) : (
-                      <div className="w-11 h-11 rounded-lg bg-neutral-100 dark:bg-neutral-800 flex items-center justify-center shrink-0 font-semibold text-sm text-neutral-500">
-                        {cleanWikiText(item.title).charAt(0)}
+                      <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-neutral-100 dark:bg-neutral-800 ring-1 ring-black/5 dark:ring-white/10 flex items-center justify-center shrink-0 font-semibold text-base text-neutral-500">
+                        {cleanWikiText(item.title).charAt(0).toUpperCase()}
                       </div>
                     )}
                     <div className="min-w-0">
-                      <div className="font-medium text-base text-black dark:text-white group-hover:underline truncate">
+                      <div className="font-semibold text-[15px] text-black dark:text-white group-hover:underline truncate">
                         {cleanWikiText(item.title)}
                       </div>
                       <div className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
@@ -206,7 +285,7 @@ export const SavedView: React.FC<SavedViewProps> = ({
                       </div>
                     </div>
                   </div>
-                  <ArrowRight className="w-4 h-4 text-neutral-400 group-hover:text-black dark:group-hover:text-white shrink-0" />
+                  <ArrowRight className="w-4 h-4 text-neutral-400 group-hover:text-black dark:group-hover:text-white shrink-0 mr-1" />
                 </button>
               ))}
             </div>

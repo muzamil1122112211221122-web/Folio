@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   ArrowUpRight,
   BookOpen,
-  Bookmark,
   Check,
   CheckSquare,
   ChevronLeft,
@@ -18,6 +17,7 @@ import {
   Loader2,
   Lock,
   MessageCircle,
+  Mic,
   Phone,
   Play,
   Plus,
@@ -30,6 +30,7 @@ import {
 import {
   deleteMessageForEveryone,
   deleteMessageForMe,
+  followUserDirect,
   getHandleProfile,
   makeChatId,
   markChatAsRead,
@@ -40,17 +41,24 @@ import {
   subscribeChatReactions,
   subscribeDeletedMessageIds,
   toggleMessageReaction,
+  unfollowUser,
   type ChatReactionsMap,
 } from '../services/social';
 import {
+  encodeGifMessageText,
   encodeMultiMediaMessageText,
   encodeReplyPrefix,
+  encodeVoiceMessageText,
   formatMessagePreviewText,
   getChatMediaLocal,
   incrementMediaViewCount,
+  parseGifMessageText,
   parseMediaMessageList,
   parseMediaMessageText,
+  parseVoiceMessageText,
+  persistAndShareGif,
   persistAndShareMedia,
+  persistAndShareVoice,
   prepareMediaAttachment,
   saveChatMediaLocal,
   saveMediaToDevice,
@@ -64,20 +72,34 @@ import {
   type ParsedReplyMeta,
   type PendingMediaAttachment,
 } from '../services/media';
+import type { GiphyGifItem } from '../services/giphy';
 import { useOnlineUsers } from '../services/presence';
-import { useActiveStoryAuthorUids } from '../services/stories';
+import { useActiveStoryAuthorUids, useUnviewedStoryAuthorUids } from '../services/stories';
 import type { CallMode } from '../services/calls';
 import type {
   ChatMessage,
   ChatThread,
+  FollowEdgeItem,
   HandleProfile,
   SharedArticlePayload,
   UserProfile,
 } from '../types/social';
+import { DraggableSegmentedControl } from './DraggableSegmentedControl';
+import { GifPickerPopover } from './GifPickerPopover';
+import { ProfileChoicePopup } from './ProfileChoicePopup';
+import { ProfilePhotoViewerModal } from './ProfilePhotoViewerModal';
 import { StoriesStrip } from './StoriesStrip';
+import { UserAvatar } from './UserAvatar';
+import { VoiceMessageBubble } from './VoiceMessageBubble';
+import { VoiceRecorderBar, type RecordedVoicePayload } from './VoiceRecorderBar';
+import { useLiquidHoldPhysics } from '../hooks/useLiquidHoldPhysics';
 import { playMessageSendSound } from '../utils/sound';
 
 const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '🙏', '👍'] as const;
+const INBOX_SECTION_OPTIONS = [
+  { id: 'recent', label: 'Recent chats' },
+  { id: 'people', label: 'People you may know' },
+] as const;
 
 interface PendingMediaItem extends PendingMediaAttachment {
   id: string;
@@ -86,6 +108,7 @@ interface PendingMediaItem extends PendingMediaAttachment {
 interface ChatDrawerProps {
   profile: UserProfile;
   threads: ChatThread[];
+  following?: FollowEdgeItem[];
   currentArticle: SharedArticlePayload | null;
   preattachCurrentArticle: boolean;
   initialPeer: HandleProfile | null;
@@ -820,6 +843,26 @@ const ReplyThumbnailBadge: React.FC<ReplyThumbnailBadgeProps> = ({
           isOriginalMine: originalMessage.senderUid === myUid,
         };
       }
+      const voice = parseVoiceMessageText(originalMessage.text);
+      if (voice) {
+        return {
+          kind: 'audio' as const,
+          mediaId: voice.mediaId,
+          remoteUrl: voice.remoteUrl,
+          viewLimit: null as MediaViewLimit,
+          isOriginalMine: originalMessage.senderUid === myUid,
+        };
+      }
+      const gif = parseGifMessageText(originalMessage.text);
+      if (gif) {
+        return {
+          kind: 'gif' as const,
+          mediaId: undefined,
+          remoteUrl: gif.url,
+          viewLimit: null as MediaViewLimit,
+          isOriginalMine: originalMessage.senderUid === myUid,
+        };
+      }
       const bundle = parseMediaMessageList(originalMessage.text);
       if (bundle && bundle.items.length > 0) {
         return {
@@ -907,6 +950,28 @@ const ReplyThumbnailBadge: React.FC<ReplyThumbnailBadgeProps> = ({
     );
   }
 
+  if (info.kind === 'audio') {
+    return (
+      <div className="w-8 h-8 rounded-[9px] bg-amber-400/20 dark:bg-amber-300/15 flex items-center justify-center shrink-0">
+        <Mic className="w-3.5 h-3.5 text-amber-800 dark:text-amber-200" />
+      </div>
+    );
+  }
+
+  if (info.kind === 'gif') {
+    return (
+      <div className="relative w-8 h-8 rounded-[9px] overflow-hidden bg-black/10 dark:bg-white/10 shrink-0 flex items-center justify-center">
+        {resolvedSrc ? (
+          <img src={resolvedSrc} alt="" className="w-full h-full object-cover" />
+        ) : (
+          <span className="text-[9px] font-bold tracking-tight text-neutral-600 dark:text-neutral-300">
+            GIF
+          </span>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="relative w-8 h-8 rounded-[9px] overflow-hidden bg-black/10 dark:bg-white/10 shrink-0 flex items-center justify-center">
       {!resolvedSrc ? (
@@ -936,351 +1001,158 @@ function rubberBand(delta: number, maxOffset: number): number {
   return sign * maxOffset * (1 - Math.exp(-abs / (maxOffset * 2.4)));
 }
 
-interface LiquidHoldOptions {
-  baseScaleX: number;
-  baseScaleY: number;
-  maxStretchX?: number;
-  maxStretchY?: number;
-  holdDelayMs?: number;
-  dragEngageThreshold?: number;
-  suppressClickDragThreshold?: number;
-  preventDefaultOnDown?: boolean;
-  capturePointer?: boolean;
-  captureOnHold?: boolean;
+interface RecentChatUserPillProps {
+  peerProfile: HandleProfile;
+  isPeerOnline: boolean;
+  hasStory: boolean;
+  hasUnviewedStory: boolean;
+  onOpenProfileChoice: (peer: HandleProfile) => void;
+  onOpenThread: () => void;
 }
 
-interface LiquidHoldState {
-  pressing: boolean;
-  held: boolean;
-  dragging: boolean;
-  tx: number;
-  ty: number;
-  sx: number;
-  sy: number;
+function RecentChatUserPill({
+  peerProfile,
+  isPeerOnline,
+  hasStory,
+  hasUnviewedStory,
+  onOpenProfileChoice,
+  onOpenThread,
+}: RecentChatUserPillProps) {
+  const pillHold = useLiquidHoldPhysics({
+    baseScaleX: 1.035,
+    baseScaleY: 1.18,
+    maxStretchX: 0.16,
+    maxStretchY: 0.45,
+    holdDelayMs: 120,
+    dragEngageThreshold: 3,
+    suppressClickDragThreshold: 6,
+    captureOnHold: true,
+    liftShadow: false,
+  });
+
+  return (
+    <div
+      {...pillHold.handlers}
+      style={pillHold.style}
+      onDragStart={(e) => e.preventDefault()}
+      onClick={() => {
+        if (pillHold.shouldSuppressClick()) return;
+        onOpenThread();
+      }}
+      className={`folio-glass folio-no-select select-none touch-none relative w-fit max-w-full rounded-full p-1.5 pr-4 flex items-center gap-2.5 min-w-0 cursor-pointer ${
+        pillHold.lifting ? 'z-30' : 'z-10'
+      }`}
+    >
+      <button
+        type="button"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (pillHold.shouldSuppressClick()) return;
+          onOpenProfileChoice(peerProfile);
+        }}
+        aria-label={`View ${peerProfile.displayName}'s photo or status`}
+        className="relative shrink-0 active:scale-95 transition-transform"
+      >
+        <div
+          className={`rounded-full ${
+            hasStory
+              ? hasUnviewedStory
+                ? 'ring-2 ring-yellow-400 ring-offset-1 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                : 'ring-2 ring-neutral-300 dark:ring-neutral-600 ring-offset-1 ring-offset-white dark:ring-offset-[#0B0B0B] opacity-80'
+              : ''
+          }`}
+        >
+          <UserAvatar
+            uid={peerProfile.uid}
+            name={peerProfile.displayName}
+            avatarColor={peerProfile.avatarColor}
+            avatarUrl={peerProfile.avatarUrl}
+            className="w-10 h-10"
+            textClassName="text-sm font-semibold"
+          />
+        </div>
+        {isPeerOnline && (
+          <span
+            aria-label="Online"
+            className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-yellow-400 ring-2 ring-white dark:ring-[#0B0B0B]"
+          />
+        )}
+      </button>
+      <button
+        type="button"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (pillHold.shouldSuppressClick()) return;
+          onOpenThread();
+        }}
+        className="min-w-0 text-left"
+      >
+        <span className="block text-[13px] sm:text-sm font-semibold text-black dark:text-white truncate whitespace-nowrap leading-tight pointer-events-none">
+          {peerProfile.displayName}
+        </span>
+      </button>
+    </div>
+  );
 }
 
-function useLiquidHoldPhysics({
-  baseScaleX,
-  baseScaleY,
-  maxStretchX = 0.5,
-  maxStretchY = 0.5,
-  holdDelayMs = 170,
-  dragEngageThreshold = 3,
-  suppressClickDragThreshold = 9,
-  preventDefaultOnDown = false,
-  capturePointer = false,
-  captureOnHold = false,
-}: LiquidHoldOptions) {
-  const [state, setState] = useState<LiquidHoldState>({
-    pressing: false,
-    held: false,
-    dragging: false,
-    tx: 0,
-    ty: 0,
-    sx: 1,
-    sy: 1,
+interface DirectoryActionPillButtonProps {
+  disabled?: boolean;
+  ariaLabel?: string;
+  title?: string;
+  className: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}
+
+function DirectoryActionPillButton({
+  disabled = false,
+  ariaLabel,
+  title,
+  className,
+  onClick,
+  children,
+}: DirectoryActionPillButtonProps) {
+  const hold = useLiquidHoldPhysics({
+    baseScaleX: 1.18,
+    baseScaleY: 1.18,
+    maxStretchX: 0.42,
+    maxStretchY: 0.42,
+    holdDelayMs: 120,
+    dragEngageThreshold: 3,
+    suppressClickDragThreshold: 6,
+    captureOnHold: true,
+    liftShadow: false,
   });
 
-  const optsRef = useRef({
-    baseScaleX,
-    baseScaleY,
-    maxStretchX,
-    maxStretchY,
-    holdDelayMs,
-    dragEngageThreshold,
-    suppressClickDragThreshold,
-    captureOnHold,
-  });
-  optsRef.current = {
-    baseScaleX,
-    baseScaleY,
-    maxStretchX,
-    maxStretchY,
-    holdDelayMs,
-    dragEngageThreshold,
-    suppressClickDragThreshold,
-    captureOnHold,
-  };
-
-  const activePointerIdRef = useRef<number | null>(null);
-  const targetElRef = useRef<HTMLElement | null>(null);
-  const capturedElRef = useRef<HTMLElement | null>(null);
-  const elSizeRef = useRef<{ w: number; h: number }>({ w: 40, h: 40 });
-  const startRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-  const downAtRef = useRef(0);
-  const timerRef = useRef<number | null>(null);
-  const releaseTimerRef = useRef<number | null>(null);
-  const engagedRef = useRef(false);
-  const didDragRef = useRef(false);
-  const suppressUntilRef = useRef(0);
-  const cleanupListenersRef = useRef<(() => void) | null>(null);
-
-  const clearTimer = () => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-  };
-
-  const clearReleaseTimer = () => {
-    if (releaseTimerRef.current !== null) {
-      window.clearTimeout(releaseTimerRef.current);
-      releaseTimerRef.current = null;
-    }
-  };
-
-  const resetVisuals = () => {
-    setState({
-      pressing: false,
-      held: false,
-      dragging: false,
-      tx: 0,
-      ty: 0,
-      sx: 1,
-      sy: 1,
-    });
-  };
-
-  const endSession = (immediate = false) => {
-    clearTimer();
-    clearReleaseTimer();
-    if (cleanupListenersRef.current) {
-      cleanupListenersRef.current();
-      cleanupListenersRef.current = null;
-    }
-    const ptrId = activePointerIdRef.current;
-    const capEl = capturedElRef.current;
-    if (ptrId !== null && capEl) {
-      try {
-        if (capEl.hasPointerCapture?.(ptrId)) {
-          capEl.releasePointerCapture(ptrId);
-        }
-      } catch {
-        // Ignore release errors
-      }
-    }
-    targetElRef.current = null;
-    capturedElRef.current = null;
-    activePointerIdRef.current = null;
-    const wasHeldOrDragged = engagedRef.current || didDragRef.current;
-    if (wasHeldOrDragged) {
-      suppressUntilRef.current = Date.now() + 360;
-    }
-    engagedRef.current = false;
-    didDragRef.current = false;
-
-    const elapsed = downAtRef.current > 0 ? Date.now() - downAtRef.current : 999;
-    const minPopMs = 135;
-    if (!immediate && !wasHeldOrDragged && downAtRef.current > 0 && elapsed < minPopMs) {
-      const cur = optsRef.current;
-      setState({
-        pressing: true,
-        held: false,
-        dragging: false,
-        tx: 0,
-        ty: 0,
-        sx: cur.baseScaleX,
-        sy: cur.baseScaleY,
-      });
-      releaseTimerRef.current = window.setTimeout(() => {
-        releaseTimerRef.current = null;
-        resetVisuals();
-      }, minPopMs - elapsed);
-      return;
-    }
-
-    resetVisuals();
-  };
-
-  useEffect(() => {
-    return () => {
-      clearTimer();
-      clearReleaseTimer();
-      if (cleanupListenersRef.current) {
-        cleanupListenersRef.current();
-        cleanupListenersRef.current = null;
-      }
-    };
-  }, []);
-
-  const engageHoldLock = (fromLongPress: boolean) => {
-    const ptrId = activePointerIdRef.current;
-    if (ptrId === null) return;
-    const cur = optsRef.current;
-    if (cur.captureOnHold && targetElRef.current && !capturedElRef.current) {
-      try {
-        targetElRef.current.setPointerCapture?.(ptrId);
-        capturedElRef.current = targetElRef.current;
-      } catch {
-        // Ignore unsupported pointer capture
-      }
-    }
-    if (!engagedRef.current) {
-      engagedRef.current = true;
-      try {
-        window.getSelection()?.removeAllRanges();
-      } catch {
-        // Ignore selection errors
-      }
-      if (fromLongPress && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        try {
-          navigator.vibrate(10);
-        } catch {
-          // Ignore unsupported vibrate
-        }
-      }
-    }
-  };
-
-  const onPointerDown = (e: React.PointerEvent<HTMLElement>) => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (preventDefaultOnDown) {
-      e.preventDefault();
-    }
-
-    endSession(true);
-    downAtRef.current = Date.now();
-    activePointerIdRef.current = e.pointerId;
-    targetElRef.current = e.currentTarget;
-    elSizeRef.current = {
-      w: e.currentTarget.offsetWidth || 40,
-      h: e.currentTarget.offsetHeight || 40,
-    };
-    startRef.current = { x: e.clientX, y: e.clientY };
-    engagedRef.current = false;
-    didDragRef.current = false;
-
-    if (capturePointer) {
-      try {
-        e.currentTarget.setPointerCapture?.(e.pointerId);
-        capturedElRef.current = e.currentTarget;
-      } catch {
-        // Ignore unsupported pointer capture
-      }
-    }
-
-    const opts = optsRef.current;
-    // Instant Apple-like lift on touch down (zero delay)
-    setState({
-      pressing: true,
-      held: false,
-      dragging: false,
-      tx: 0,
-      ty: 0,
-      sx: opts.baseScaleX,
-      sy: opts.baseScaleY,
-    });
-
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
-      if (activePointerIdRef.current === null) return;
-      engageHoldLock(true);
-      suppressUntilRef.current = Date.now() + 650;
-      setState((prev) => (prev.pressing ? { ...prev, held: true } : prev));
-    }, opts.holdDelayMs);
-
-    const onWinMove = (ev: PointerEvent) => {
-      if (ev.pointerId !== activePointerIdRef.current) return;
-      const dx = ev.clientX - startRef.current.x;
-      const dy = ev.clientY - startRef.current.y;
-      const dist = Math.hypot(dx, dy);
-      const cur = optsRef.current;
-
-      if (dist < cur.dragEngageThreshold && !engagedRef.current) {
-        return;
-      }
-
-      if (dist >= cur.suppressClickDragThreshold) {
-        didDragRef.current = true;
-        clearTimer();
-        engageHoldLock(false);
-      }
-
-      const normX = rubberBand(Math.abs(dx), 42) / 42;
-      const normY = rubberBand(Math.abs(dy), 42) / 42;
-      const stretchX = normX * cur.maxStretchX;
-      const stretchY = normY * cur.maxStretchY;
-      const sx = Math.max(0.84, cur.baseScaleX * (1 + stretchX - stretchY * 0.34));
-      const sy = Math.max(0.84, cur.baseScaleY * (1 + stretchY - stretchX * 0.34));
-
-      // Keep the opposite edge anchored while adding subtle soft-rubber flex toward the finger
-      const { w, h } = elSizeRef.current;
-      const leanX = rubberBand(dx, 3.5);
-      const leanY = rubberBand(dy, 3.5);
-      const tx = (dx >= 0 ? 1 : -1) * w * Math.max(0, sx - cur.baseScaleX) * 0.5 + leanX;
-      const ty = (dy >= 0 ? 1 : -1) * h * Math.max(0, sy - cur.baseScaleY) * 0.5 + leanY;
-
-      setState({
-        pressing: true,
-        held: engagedRef.current || didDragRef.current,
-        dragging: true,
-        tx,
-        ty,
-        sx,
-        sy,
-      });
-    };
-
-    const onWinUpOrCancel = (ev: PointerEvent) => {
-      if (ev.pointerId !== activePointerIdRef.current) return;
-      endSession();
-    };
-
-    window.addEventListener('pointermove', onWinMove, { passive: true });
-    window.addEventListener('pointerup', onWinUpOrCancel);
-    window.addEventListener('pointercancel', onWinUpOrCancel);
-    cleanupListenersRef.current = () => {
-      window.removeEventListener('pointermove', onWinMove);
-      window.removeEventListener('pointerup', onWinUpOrCancel);
-      window.removeEventListener('pointercancel', onWinUpOrCancel);
-    };
-  };
-
-  const onContextMenu = (e: React.MouseEvent<HTMLElement>) => {
-    if (engagedRef.current || didDragRef.current || state.held || Date.now() < suppressUntilRef.current) {
-      e.preventDefault();
-    }
-  };
-
-  const shouldSuppressClick = () =>
-    engagedRef.current || didDragRef.current || state.held || Date.now() < suppressUntilRef.current;
-
-  const transform = `translate3d(${state.tx.toFixed(2)}px, ${state.ty.toFixed(2)}px, 0) scale(${state.sx.toFixed(4)}, ${state.sy.toFixed(4)})`;
-
-  const transition =
-    state.dragging
-      ? 'none'
-      : state.pressing
-        ? 'transform 140ms cubic-bezier(0.22, 1.38, 0.36, 1), box-shadow 140ms ease'
-        : 'transform 380ms cubic-bezier(0.18, 1.32, 0.32, 1), box-shadow 260ms ease';
-
-  const lifting = state.pressing || state.held;
-
-  const style: React.CSSProperties = {
-    transform,
-    transition,
-    willChange: lifting ? 'transform' : undefined,
-    boxShadow: lifting
-      ? '0 20px 42px -6px rgba(0, 0, 0, 0.28), inset 0 2px 1.5px rgba(255, 255, 255, 0.9)'
-      : undefined,
-  };
-
-  return {
-    held: state.held,
-    pressing: state.pressing,
-    lifting,
-    handlers: {
-      onPointerDown,
-      onContextMenu,
-    },
-    style,
-    shouldSuppressClick,
-  };
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      aria-label={ariaLabel}
+      title={title}
+      {...hold.handlers}
+      style={hold.style}
+      onDragStart={(e) => e.preventDefault()}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => {
+        if (hold.shouldSuppressClick()) return;
+        onClick();
+      }}
+      className={`${className} folio-no-select select-none touch-none relative shrink-0 disabled:opacity-60 ${
+        hold.lifting ? 'z-30' : 'z-10'
+      }`}
+    >
+      {children}
+    </button>
+  );
 }
 
 export const ChatDrawer: React.FC<ChatDrawerProps> = ({
   profile,
   threads,
+  following = [],
   currentArticle,
   preattachCurrentArticle,
   initialPeer,
@@ -1297,6 +1169,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
 }) => {
   const onlineUids = useOnlineUsers();
   const activeStoryUids = useActiveStoryAuthorUids(profile.uid);
+  const unviewedStoryUids = useUnviewedStoryAuthorUids(profile.uid);
   const [selectedPeer, setSelectedPeer] = useState<HandleProfile | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [optimisticMessages, setOptimisticMessages] = useState<ChatMessage[]>([]);
@@ -1305,6 +1178,62 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [directoryResults, setDirectoryResults] = useState<HandleProfile[]>([]);
   const [searchingUsers, setSearchingUsers] = useState(false);
+  const [followBusyUids, setFollowBusyUids] = useState<Set<string>>(() => new Set());
+  const [followOverrideMap, setFollowOverrideMap] = useState<Record<string, boolean>>({});
+
+  const followingUidSet = useMemo(
+    () => new Set(following.map((f) => f.followingUid)),
+    [following]
+  );
+
+  useEffect(() => {
+    setFollowOverrideMap((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.length === 0) return prev;
+      let changed = false;
+      const next = { ...prev };
+      for (const uid of keys) {
+        if (followingUidSet.has(uid) === prev[uid]) {
+          delete next[uid];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [followingUidSet]);
+
+  const isFollowingUser = (uid: string) => followOverrideMap[uid] ?? followingUidSet.has(uid);
+
+  const handleToggleFollow = async (target: HandleProfile) => {
+    if (followBusyUids.has(target.uid)) return;
+    const currentlyFollowing = isFollowingUser(target.uid);
+    const nextValue = !currentlyFollowing;
+    setFollowOverrideMap((prev) => ({ ...prev, [target.uid]: nextValue }));
+    setFollowBusyUids((prev) => {
+      const next = new Set(prev);
+      next.add(target.uid);
+      return next;
+    });
+    try {
+      if (currentlyFollowing) {
+        await unfollowUser(profile.uid, target.uid);
+      } else {
+        await followUserDirect(profile, target);
+      }
+    } catch {
+      setFollowOverrideMap((prev) => {
+        const next = { ...prev };
+        delete next[target.uid];
+        return next;
+      });
+    } finally {
+      setFollowBusyUids((prev) => {
+        const next = new Set(prev);
+        next.delete(target.uid);
+        return next;
+      });
+    }
+  };
 
   const [draft, setDraft] = useState('');
   const [composerHeight, setComposerHeight] = useState(40);
@@ -1318,6 +1247,8 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
   const [privacyShieldActive, setPrivacyShieldActive] = useState(false);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [gifPickerOpen, setGifPickerOpen] = useState(false);
+  const [recordingVoice, setRecordingVoice] = useState(false);
   const [lightboxGallery, setLightboxGallery] = useState<{
     items: LightboxMediaEntry[];
     index: number;
@@ -1346,11 +1277,64 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
   const [actionToast, setActionToast] = useState<string | null>(null);
   const [viewportBox, setViewportBox] = useState<{ top: number; height: number } | null>(null);
   const [swipeState, setSwipeState] = useState<{ msgId: string; offsetX: number } | null>(null);
+  const [profileChoiceTarget, setProfileChoiceTarget] = useState<HandleProfile | null>(null);
+  const [viewingDpTarget, setViewingDpTarget] = useState<HandleProfile | null>(null);
+  const profileHoldTimerRef = useRef<number | null>(null);
+  const profileHoldStartRef = useRef<{ x: number; y: number } | null>(null);
+  const profileHoldSuppressClickRef = useRef(false);
+
+  const openProfileChoice = (peer: HandleProfile) => {
+    clearProfileHoldTimer();
+    if (profileChoiceTarget || viewingDpTarget) return;
+    setProfileChoiceTarget(peer);
+  };
+
+  const clearProfileHoldTimer = () => {
+    if (profileHoldTimerRef.current !== null) {
+      window.clearTimeout(profileHoldTimerRef.current);
+      profileHoldTimerRef.current = null;
+    }
+    profileHoldStartRef.current = null;
+  };
+
+  const makeProfileHoldHandlers = (peer: HandleProfile) => ({
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      clearProfileHoldTimer();
+      profileHoldSuppressClickRef.current = false;
+      profileHoldStartRef.current = { x: e.clientX, y: e.clientY };
+      profileHoldTimerRef.current = window.setTimeout(() => {
+        profileHoldTimerRef.current = null;
+        profileHoldSuppressClickRef.current = true;
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          try {
+            navigator.vibrate(10);
+          } catch {
+            // Ignore unsupported vibrate
+          }
+        }
+        openProfileChoice(peer);
+      }, 420);
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
+      const start = profileHoldStartRef.current;
+      if (!start) return;
+      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) {
+        clearProfileHoldTimer();
+      }
+    },
+    onPointerUp: clearProfileHoldTimer,
+    onPointerCancel: clearProfileHoldTimer,
+    onContextMenu: (e: React.MouseEvent<HTMLElement>) => {
+      e.preventDefault();
+    },
+  });
 
   const attachMenuRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const inboxSearchInputRef = useRef<HTMLInputElement>(null);
   const prevComposerHeightRef = useRef(40);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const msgRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -1384,6 +1368,40 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
     holdDelayMs: 180,
     dragEngageThreshold: 3,
     suppressClickDragThreshold: 9,
+    preventDefaultOnDown: true,
+    capturePointer: true,
+  });
+  const cancelSelectHold = useLiquidHoldPhysics({
+    baseScaleX: 1.24,
+    baseScaleY: 1.24,
+    maxStretchX: 0.52,
+    maxStretchY: 0.52,
+    holdDelayMs: 180,
+    dragEngageThreshold: 3,
+    suppressClickDragThreshold: 9,
+    preventDefaultOnDown: true,
+    capturePointer: true,
+  });
+  const audioCallHold = useLiquidHoldPhysics({
+    baseScaleX: 1.24,
+    baseScaleY: 1.24,
+    maxStretchX: 0.52,
+    maxStretchY: 0.52,
+    holdDelayMs: 180,
+    dragEngageThreshold: 3,
+    suppressClickDragThreshold: 9,
+    preventDefaultOnDown: true,
+    capturePointer: true,
+  });
+  const videoCallHold = useLiquidHoldPhysics({
+    baseScaleX: 1.24,
+    baseScaleY: 1.24,
+    maxStretchX: 0.52,
+    maxStretchY: 0.52,
+    holdDelayMs: 180,
+    dragEngageThreshold: 3,
+    suppressClickDragThreshold: 9,
+    preventDefaultOnDown: true,
     capturePointer: true,
   });
   const attachHold = useLiquidHoldPhysics({
@@ -1394,6 +1412,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
     holdDelayMs: 180,
     dragEngageThreshold: 3,
     suppressClickDragThreshold: 9,
+    preventDefaultOnDown: true,
     capturePointer: true,
   });
   const msgBarHold = useLiquidHoldPhysics({
@@ -1406,6 +1425,36 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
     suppressClickDragThreshold: 7,
     captureOnHold: true,
   });
+  const inboxSearchHold = useLiquidHoldPhysics({
+    baseScaleX: 1.035,
+    baseScaleY: 1.18,
+    maxStretchX: 0.16,
+    maxStretchY: 0.45,
+    holdDelayMs: 120,
+    dragEngageThreshold: 3,
+    suppressClickDragThreshold: 6,
+    captureOnHold: true,
+    liftShadow: false,
+  });
+  useEffect(() => {
+    if (inboxSearchHold.held) {
+      inboxSearchInputRef.current?.blur();
+    }
+  }, [inboxSearchHold.held]);
+  const [inboxSection, setInboxSection] = useState<'recent' | 'people'>(() =>
+    threads.some((t) => t.uidA !== t.uidB) ? 'recent' : 'people'
+  );
+  const micHold = useLiquidHoldPhysics({
+    baseScaleX: 1.24,
+    baseScaleY: 1.24,
+    maxStretchX: 0.52,
+    maxStretchY: 0.52,
+    holdDelayMs: 180,
+    dragEngageThreshold: 3,
+    suppressClickDragThreshold: 9,
+    preventDefaultOnDown: true,
+    capturePointer: true,
+  });
   const sendHold = useLiquidHoldPhysics({
     baseScaleX: 1.24,
     baseScaleY: 1.24,
@@ -1417,6 +1466,17 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
     preventDefaultOnDown: true,
     capturePointer: true,
   });
+
+  const dismissKeyboard = () => {
+    composerRef.current?.blur();
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  };
+
+  const hasHeaderCallButtons = Boolean(
+    selectedPeer && selectedPeer.uid !== profile.uid && onStartCall
+  );
 
   // Notify parent when an actual chat thread is open vs inbox list
   useEffect(() => {
@@ -1505,6 +1565,8 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
   useEffect(() => {
     setOptimisticMessages([]);
     setAttachMenuOpen(false);
+    setGifPickerOpen(false);
+    setRecordingVoice(false);
     setPendingMedia([]);
     setMediaViewLimit(null);
     setMediaLimitConfirmed(false);
@@ -1523,17 +1585,18 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
     stableKeyByDbIdRef.current = new Map();
   }, [activeChatId]);
 
-  // Close attachment menu when clicking outside
+  // Close attachment menu & GIF picker when clicking outside
   useEffect(() => {
-    if (!attachMenuOpen) return;
+    if (!attachMenuOpen && !gifPickerOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       if (attachMenuRef.current && !attachMenuRef.current.contains(e.target as Node)) {
         setAttachMenuOpen(false);
+        setGifPickerOpen(false);
       }
     };
     window.addEventListener('pointerdown', onPointerDown);
     return () => window.removeEventListener('pointerdown', onPointerDown);
-  }, [attachMenuOpen]);
+  }, [attachMenuOpen, gifPickerOpen]);
 
   // Smoothly scale composer height upward on long text and downward on deletion
   useLayoutEffect(() => {
@@ -2168,15 +2231,16 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
       chatId: activeChatId,
       messageId: msg.id,
       myUid: profile.uid,
+      messageText: msg.text,
     });
     showToast('Deleted for everyone');
   };
 
-  const handleDeleteForMe = (msg: ChatMessage) => {
+  const handleDeleteForMe = async (msg: ChatMessage) => {
     if (!activeChatId) return;
     setActiveReactionTarget(null);
     setOptimisticMessages((prev) => prev.filter((opt) => opt.id !== msg.id));
-    deleteMessageForMe({
+    await deleteMessageForMe({
       chatId: activeChatId,
       messageId: msg.id,
       myUid: profile.uid,
@@ -2197,6 +2261,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
           chatId: activeChatId,
           messageId: m.id,
           myUid: profile.uid,
+          messageText: m.text,
         })
       )
     );
@@ -2205,18 +2270,20 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
     );
   };
 
-  const handleBulkDeleteForMe = (msgs: ChatMessage[]) => {
+  const handleBulkDeleteForMe = async (msgs: ChatMessage[]) => {
     if (!activeChatId || msgs.length === 0) return;
     const idSet = new Set(msgs.map((m) => m.id));
     setOptimisticMessages((prev) => prev.filter((opt) => !idSet.has(opt.id)));
-    for (const m of msgs) {
-      deleteMessageForMe({
-        chatId: activeChatId,
-        messageId: m.id,
-        myUid: profile.uid,
-      });
-    }
     exitSelectionMode();
+    await Promise.all(
+      msgs.map((m) =>
+        deleteMessageForMe({
+          chatId: activeChatId,
+          messageId: m.id,
+          myUid: profile.uid,
+        })
+      )
+    );
     showToast(msgs.length === 1 ? 'Removed for you' : `Removed ${msgs.length} for you`);
   };
 
@@ -2344,6 +2411,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
         handle: profile.handle,
         displayName: `${profile.displayName} (Saved Notes)`,
         avatarColor: profile.avatarColor,
+        avatarUrl: profile.avatarUrl,
         bio: profile.bio,
       });
       return;
@@ -2442,6 +2510,8 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
     const prevLimitConfirmed = mediaLimitConfirmed;
 
     const replyBundle = replyingTo ? parseMediaMessageList(replyingTo.message.text) : null;
+    const replyVoice = replyingTo ? parseVoiceMessageText(replyingTo.message.text) : null;
+    const replyGif = replyingTo ? parseGifMessageText(replyingTo.message.text) : null;
     const replySnippet = replyingTo
       ? formatMessagePreviewText(
           replyingTo.message.text,
@@ -2462,10 +2532,18 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
           snippet: replySnippet,
           mediaKind: replyingTo.message.articleTitle
             ? 'article'
-            : replyBundle?.items[0]?.kind,
+            : replyVoice
+              ? 'audio'
+              : replyGif
+                ? 'gif'
+                : replyBundle?.items[0]?.kind,
           mediaRef: replyingTo.message.articleTitle
             ? replyingTo.message.articleThumbnail || ''
-            : replyBundle?.items[0]?.mediaId || replyBundle?.items[0]?.remoteUrl || '',
+            : replyVoice
+              ? replyVoice.mediaId
+              : replyGif
+                ? replyGif.url
+                : replyBundle?.items[0]?.mediaId || replyBundle?.items[0]?.remoteUrl || '',
           viewLimit: replyBundle?.viewLimit ?? undefined,
         })
       : '';
@@ -2593,11 +2671,213 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
     }
   };
 
+  const buildCurrentReplyPrefix = (): string => {
+    if (!replyingTo || !selectedPeer) return '';
+    const replyBundle = parseMediaMessageList(replyingTo.message.text);
+    const replyVoice = parseVoiceMessageText(replyingTo.message.text);
+    const replyGif = parseGifMessageText(replyingTo.message.text);
+    const replySnippet = formatMessagePreviewText(
+      replyingTo.message.text,
+      replyingTo.message.articleTitle || undefined
+    )
+      .replace(/\s+/g, ' ')
+      .slice(0, 72);
+    const replyTargetName =
+      replyingTo.message.senderUid === profile.uid
+        ? profile.displayName
+        : selectedPeer.displayName || `@${replyingTo.message.senderHandle}`;
+    return encodeReplyPrefix({
+      replyToId: replyingTo.message.id,
+      senderName: replyTargetName,
+      snippet: replySnippet,
+      mediaKind: replyingTo.message.articleTitle
+        ? 'article'
+        : replyVoice
+          ? 'audio'
+          : replyGif
+            ? 'gif'
+            : replyBundle?.items[0]?.kind,
+      mediaRef: replyingTo.message.articleTitle
+        ? replyingTo.message.articleThumbnail || ''
+        : replyVoice
+          ? replyVoice.mediaId
+          : replyGif
+            ? replyGif.url
+            : replyBundle?.items[0]?.mediaId || replyBundle?.items[0]?.remoteUrl || '',
+      viewLimit: replyBundle?.viewLimit ?? undefined,
+    });
+  };
+
+  const handleSendVoice = async (voice: RecordedVoicePayload) => {
+    if (!selectedPeer || !activeChatId || sendingRef.current) return;
+    sendingRef.current = true;
+    setSending(true);
+    setSendError(null);
+    setRecordingVoice(false);
+
+    const replyPrefix = buildCurrentReplyPrefix();
+    const baseNow = Date.now();
+    const initialMsgText = encodeVoiceMessageText({
+      mediaId: voice.id,
+      durationSec: voice.durationSec,
+      peaks: voice.peaks,
+      replyPrefix: replyPrefix || undefined,
+    });
+
+    const tempId = `opt-${baseNow}-${Math.random().toString(36).slice(2, 7)}`;
+    const optimisticItem: ChatMessage = {
+      id: tempId,
+      senderUid: profile.uid,
+      senderHandle: profile.handle,
+      kind: 'text',
+      text: initialMsgText,
+      articleTitle: '',
+      articleLang: '',
+      articleDescription: '',
+      articleExtract: '',
+      articleThumbnail: '',
+      createdAt: baseNow,
+    };
+
+    const prevReply = replyingTo;
+    setReplyingTo(null);
+
+    await saveChatMediaLocal({
+      id: voice.id,
+      kind: 'audio',
+      mimeType: voice.mimeType,
+      name: `voice_${voice.id}`,
+      dataUrl: voice.dataUrl,
+      durationSec: voice.durationSec,
+      peaks: voice.peaks,
+      createdAt: baseNow,
+    });
+
+    popKeysRef.current.add(tempId);
+    setOptimisticMessages((prev) => [...prev, optimisticItem]);
+    playMessageSendSound(soundEnabled);
+    window.requestAnimationFrame(() => {
+      scrollToMaxBottom(true);
+      window.setTimeout(() => scrollToMaxBottom(false), 140);
+    });
+
+    try {
+      const uploaded = await persistAndShareVoice(activeChatId, voice);
+      const finalMsgText = encodeVoiceMessageText({
+        mediaId: uploaded.mediaId,
+        durationSec: voice.durationSec,
+        remoteUrl: uploaded.remoteUrl,
+        peaks: voice.peaks,
+        replyPrefix: replyPrefix || undefined,
+      });
+      if (finalMsgText !== initialMsgText) {
+        setOptimisticMessages((prev) =>
+          prev.map((opt) => (opt.id === tempId ? { ...opt, text: finalMsgText } : opt))
+        );
+      }
+      await sendChatMessage({
+        me: profile,
+        peer: selectedPeer,
+        text: finalMsgText,
+      });
+    } catch {
+      setOptimisticMessages((prev) => prev.filter((opt) => opt.id !== tempId));
+      setReplyingTo((cur) => cur || prevReply);
+      setSendError('Voice message could not be sent. Please try again.');
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  };
+
+  const handleSendGif = async (gif: GiphyGifItem) => {
+    if (!selectedPeer || !activeChatId || sendingRef.current) return;
+    sendingRef.current = true;
+    setSending(true);
+    setSendError(null);
+    setGifPickerOpen(false);
+    setAttachMenuOpen(false);
+
+    const replyPrefix = buildCurrentReplyPrefix();
+    const aspectRatio = gif.height > 0 ? gif.width / gif.height : 1.33;
+    const msgText = encodeGifMessageText({
+      giphyId: gif.id,
+      url: gif.url,
+      aspectRatio,
+      title: gif.title,
+      replyPrefix: replyPrefix || undefined,
+    });
+
+    const baseNow = Date.now();
+    const tempId = `opt-${baseNow}-${Math.random().toString(36).slice(2, 7)}`;
+    const optimisticItem: ChatMessage = {
+      id: tempId,
+      senderUid: profile.uid,
+      senderHandle: profile.handle,
+      kind: 'text',
+      text: msgText,
+      articleTitle: '',
+      articleLang: '',
+      articleDescription: '',
+      articleExtract: '',
+      articleThumbnail: '',
+      createdAt: baseNow,
+    };
+
+    const prevReply = replyingTo;
+    setReplyingTo(null);
+
+    popKeysRef.current.add(tempId);
+    setOptimisticMessages((prev) => [...prev, optimisticItem]);
+    playMessageSendSound(soundEnabled);
+    window.requestAnimationFrame(() => {
+      scrollToMaxBottom(true);
+      window.setTimeout(() => scrollToMaxBottom(false), 140);
+    });
+
+    try {
+      const { cloudId } = await persistAndShareGif(activeChatId, {
+        giphyId: gif.id,
+        url: gif.url,
+        aspectRatio,
+        title: gif.title,
+      });
+      const finalMsgText = cloudId
+        ? encodeGifMessageText({
+            giphyId: gif.id,
+            url: gif.url,
+            aspectRatio,
+            title: gif.title,
+            cloudId,
+            replyPrefix: replyPrefix || undefined,
+          })
+        : msgText;
+      if (finalMsgText !== msgText) {
+        setOptimisticMessages((prev) =>
+          prev.map((opt) => (opt.id === tempId ? { ...opt, text: finalMsgText } : opt))
+        );
+      }
+      await sendChatMessage({
+        me: profile,
+        peer: selectedPeer,
+        text: finalMsgText,
+      });
+    } catch {
+      setOptimisticMessages((prev) => prev.filter((opt) => opt.id !== tempId));
+      setReplyingTo((cur) => cur || prevReply);
+      setSendError('GIF could not be sent. Please try again.');
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  };
+
   const selfNotesPeer: HandleProfile = {
     uid: profile.uid,
     handle: profile.handle,
     displayName: `${profile.displayName} (Notes)`,
     avatarColor: profile.avatarColor,
+    avatarUrl: profile.avatarUrl,
     bio: 'Personal notes & saved article clips',
   };
 
@@ -2646,46 +2926,47 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
       <div className="h-full w-full overflow-hidden flex flex-col md:grid md:grid-cols-[320px_1fr]">
         {/* LEFT PANE: INBOX & SEARCH BY HANDLE */}
         <div
-          className={`flex flex-col min-h-0 pt-16 sm:pt-20 transition-[padding-bottom] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] md:border-r border-black/5 dark:border-white/10 ${
-            keyboardOpen
-              ? 'pb-2 sm:pb-3'
-              : 'pb-[max(5rem,calc(env(safe-area-inset-bottom)+4.5rem))] sm:pb-24'
-          } ${
+          className={`flex flex-col min-h-0 pt-[max(0.75rem,env(safe-area-inset-top))] sm:pt-4 md:border-r border-black/5 dark:border-white/10 ${
             selectedPeer ? 'hidden md:flex' : 'flex-1 flex'
           }`}
         >
-          <div className="px-4 py-3 border-b border-black/5 dark:border-white/10">
-            <h1 className="text-base font-semibold text-black dark:text-white truncate">
-              {profile.displayName}
-            </h1>
-            <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
-              Messages &amp; shared articles
-            </p>
-          </div>
-
-          <div className="px-3.5 pt-3 pb-2">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <div className="px-3.5 pt-2.5 pb-2 flex justify-center">
+            <div
+              {...inboxSearchHold.handlers}
+              style={inboxSearchHold.style}
+              onDragStart={(e) => e.preventDefault()}
+              className={`relative w-full max-w-[240px] rounded-full touch-none ${
+                inboxSearchHold.lifting ? 'z-30' : 'z-10'
+              } ${inboxSearchHold.held ? 'folio-no-select select-none' : ''}`}
+            >
+              <Search className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
               <input
+                ref={inboxSearchInputRef}
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search @handle to start chat…"
-                className="folio-glass-subtle w-full rounded-full pl-9 pr-4 py-2 text-xs text-black dark:text-white placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
+                onDragStart={(e) => e.preventDefault()}
+                draggable={false}
+                placeholder="Search friend"
+                className={`folio-glass-subtle w-full rounded-full pl-9 pr-4 py-2 text-xs text-black dark:text-white placeholder:text-neutral-400 touch-none focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20 ${
+                  inboxSearchHold.held ? 'folio-no-select select-none pointer-events-none' : ''
+                }`}
               />
             </div>
-
-            {currentArticle && (
-              <div className="mt-2.5 folio-glass-subtle rounded-2xl px-3 py-2 flex items-center gap-2">
-                <BookOpen className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
-                <p className="text-[11px] text-neutral-700 dark:text-neutral-300 truncate">
-                  Ready to share: <span className="font-semibold">{currentArticle.title}</span>
-                </p>
-              </div>
-            )}
           </div>
 
-          <div className="flex-1 overflow-y-auto px-2.5 pb-4 space-y-3">
+          <div className="relative flex-1 min-h-0 flex flex-col">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 top-0 z-10 h-6 bg-gradient-to-b from-white via-white/80 to-transparent dark:from-[#0B0B0B] dark:via-[#0B0B0B]/80 dark:to-transparent"
+            />
+            <div
+              className={`flex-1 min-h-0 overflow-y-auto px-2.5 pt-2 space-y-3 transition-[padding-bottom] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                keyboardOpen
+                  ? 'pb-4'
+                  : 'pb-[max(5.5rem,calc(env(safe-area-inset-bottom)+5rem))] sm:pb-24'
+              }`}
+            >
             {/* Status / Stories Strip */}
             {!searchQuery.trim() && (
               <StoriesStrip
@@ -2696,142 +2977,118 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
               />
             )}
 
-            {/* Quick Personal Notes Space */}
+            {/* Centered Section Switcher: Recent chats & People you may know with sliding draggable pill */}
             {!searchQuery.trim() && (
-              <button
-                type="button"
-                onClick={() => openThreadWith(selfNotesPeer)}
-                className={`w-full text-left px-3 py-2.5 rounded-2xl transition-colors flex items-center gap-3 active:scale-[0.99] ${
-                  selectedPeer?.uid === profile.uid
-                    ? 'bg-black/8 dark:bg-white/12'
-                    : 'hover:bg-black/5 dark:hover:bg-white/10'
-                }`}
-              >
-                <div className="folio-glass-pill w-10 h-10 rounded-full flex items-center justify-center text-black dark:text-white shrink-0">
-                  <Bookmark className="w-4 h-4" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="text-xs font-semibold text-black dark:text-white truncate">
-                    Saved Notes
-                  </p>
-                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
-                    Keep article thoughts, notes, &amp; links for yourself.
-                  </p>
-                </div>
-              </button>
+              <div className="pt-0.5 flex justify-center">
+                <DraggableSegmentedControl<'recent' | 'people'>
+                  ariaLabel="Chat inbox sections"
+                  soundEnabled={soundEnabled}
+                  surfaceClassName="folio-glass-subtle w-fit max-w-full"
+                  pillClassName="bg-black dark:bg-white shadow-xs"
+                  activeTextClassName="text-white dark:text-black font-semibold"
+                  inactiveTextClassName="text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white"
+                  buttonClassName="px-3 py-1.5 text-[11px] leading-none"
+                  value={inboxSection}
+                  onChange={setInboxSection}
+                  options={INBOX_SECTION_OPTIONS}
+                />
+              </div>
             )}
 
             {/* Recent Conversations */}
-            {threads.length > 0 && !searchQuery.trim() && (
+            {!searchQuery.trim() && inboxSection === 'recent' && (
               <div className="space-y-1">
-                <p className="px-2 pt-1 text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
-                  Recent chats
-                </p>
-                {threads
-                  .filter((t) => t.uidA !== t.uidB)
-                  .map((thread) => {
-                    const isMeA = thread.uidA === profile.uid;
-                    const peerUid = isMeA ? thread.uidB : thread.uidA;
-                    const peerHandle = isMeA ? thread.handleB : thread.handleA;
-                    const peerName = isMeA ? thread.displayNameB : thread.displayNameA;
-                    const peerColor = isMeA ? thread.avatarColorB : thread.avatarColorA;
-                    const peerProfile: HandleProfile = {
-                      uid: peerUid,
-                      handle: peerHandle,
-                      displayName: peerName,
-                      avatarColor: peerColor,
-                      bio: '',
-                    };
-                    const hasUnread =
-                      thread.unreadByUid === profile.uid && thread.unreadCount > 0;
-                    const isActive = selectedPeer?.uid === peerUid;
-                    const isPeerOnline = onlineUids.has(peerUid);
-                    const hasStory = activeStoryUids.has(peerUid);
+                {threads.filter((t) => t.uidA !== t.uidB).length === 0 ? (
+                  <p className="px-3 py-4 text-xs text-neutral-500 dark:text-neutral-400 text-center">
+                    No recent chats yet. Tap People you may know to start one.
+                  </p>
+                ) : (
+                  threads
+                    .filter((t) => t.uidA !== t.uidB)
+                    .map((thread) => {
+                      const isMeA = thread.uidA === profile.uid;
+                      const peerUid = isMeA ? thread.uidB : thread.uidA;
+                      const peerHandle = isMeA ? thread.handleB : thread.handleA;
+                      const peerName = isMeA ? thread.displayNameB : thread.displayNameA;
+                      const peerColor = isMeA ? thread.avatarColorB : thread.avatarColorA;
+                      const peerProfile: HandleProfile = {
+                        uid: peerUid,
+                        handle: peerHandle,
+                        displayName: peerName,
+                        avatarColor: peerColor,
+                        bio: '',
+                      };
+                      const hasUnread =
+                        thread.unreadByUid === profile.uid && thread.unreadCount > 0;
+                      const isActive = selectedPeer?.uid === peerUid;
+                      const isPeerOnline = onlineUids.has(peerUid);
+                      const hasStory = activeStoryUids.has(peerUid);
+                      const hasUnviewedStory = unviewedStoryUids.has(peerUid);
 
-                    return (
-                      <div
-                        key={thread.chatId}
-                        className={`w-full px-3 py-2.5 rounded-2xl transition-colors flex items-center gap-3 ${
-                          isActive
-                            ? 'bg-black/8 dark:bg-white/12'
-                            : 'hover:bg-black/5 dark:hover:bg-white/10'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (hasStory && onOpenStoryAuthor) {
-                              onOpenStoryAuthor(peerUid);
-                            } else {
-                              onOpenUserProfile?.(peerProfile);
-                            }
-                          }}
-                          aria-label={
-                            hasStory
-                              ? `View ${peerName}'s status`
-                              : `View ${peerName}'s profile`
-                          }
-                          className="relative shrink-0 active:scale-95 transition-transform"
+                      return (
+                        <div
+                          key={thread.chatId}
+                          className={`w-full px-2 py-2 rounded-2xl transition-colors flex flex-col items-center ${
+                            isActive
+                              ? 'bg-black/8 dark:bg-white/12'
+                              : 'hover:bg-black/5 dark:hover:bg-white/10'
+                          }`}
                         >
-                          <div
-                            className={`w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-semibold ${
-                              hasStory
-                                ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
-                                : ''
-                            }`}
-                            style={{ backgroundColor: peerColor }}
-                          >
-                            {peerName.slice(0, 1).toUpperCase()}
-                          </div>
-                          {isPeerOnline && (
-                            <span
-                              aria-label="Online"
-                              className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-yellow-400 ring-2 ring-white dark:ring-[#0B0B0B]"
+                          <div className="w-full flex items-center justify-center gap-2">
+                            <RecentChatUserPill
+                              peerProfile={peerProfile}
+                              isPeerOnline={isPeerOnline}
+                              hasStory={hasStory}
+                              hasUnviewedStory={hasUnviewedStory}
+                              onOpenProfileChoice={openProfileChoice}
+                              onOpenThread={() => openExistingThread(thread)}
                             />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openExistingThread(thread)}
-                          className="min-w-0 flex-1 text-left active:scale-[0.99]"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-black dark:text-white truncate">
-                              {peerName}
-                            </span>
-                            <span className="text-[10px] text-neutral-400 shrink-0 tabular-nums">
-                              {formatSimpleAgo(thread.lastMessageAt)}
-                            </span>
+                            {hasUnread && (
+                              <button
+                                type="button"
+                                onClick={() => openExistingThread(thread)}
+                                className="flex items-center shrink-0 active:scale-95 transition-transform"
+                                aria-label={`Open ${thread.unreadCount} unread messages from ${peerName}`}
+                              >
+                                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-black text-white dark:bg-white dark:text-black text-[10px] font-semibold flex items-center justify-center shrink-0">
+                                  {thread.unreadCount}
+                                </span>
+                              </button>
+                            )}
                           </div>
-                          <p
-                            className={`text-[11px] truncate mt-0.5 ${
-                              hasUnread
-                                ? 'font-semibold text-black dark:text-white'
-                                : 'text-neutral-500 dark:text-neutral-400'
-                            }`}
+                          <button
+                            type="button"
+                            onClick={() => openExistingThread(thread)}
+                            className="mt-1 px-2 w-full text-center active:scale-[0.985] transition-transform duration-150"
                           >
-                            {stripLeadingMediaEmoji(thread.lastMessageText)}
-                          </p>
-                        </button>
-                        {hasUnread && (
-                          <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-black text-white dark:bg-white dark:text-black text-[10px] font-semibold flex items-center justify-center shrink-0">
-                            {thread.unreadCount}
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })}
+                            <p
+                              className={`text-[11px] truncate ${
+                                hasUnread
+                                  ? 'font-semibold text-black dark:text-white'
+                                  : 'text-neutral-500 dark:text-neutral-400'
+                              }`}
+                            >
+                              {stripLeadingMediaEmoji(thread.lastMessageText)}
+                            </p>
+                          </button>
+                        </div>
+                      );
+                    })
+                )}
               </div>
             )}
 
             {/* People Directory */}
+            {(Boolean(searchQuery.trim()) || inboxSection === 'people') && (
             <div className="space-y-1">
-              <div className="px-2 pt-1 flex items-center justify-between">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
-                  {searchQuery.trim() ? 'Matching @handles' : 'People on Folio'}
-                </p>
-                {searchingUsers && <Loader2 className="w-3 h-3 animate-spin text-neutral-400" />}
-              </div>
+              {searchQuery.trim() && (
+                <div className="px-2 pt-1 flex items-center justify-center gap-1.5">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
+                    Matching @handles
+                  </p>
+                  {searchingUsers && <Loader2 className="w-3 h-3 animate-spin text-neutral-400" />}
+                </div>
+              )}
 
               {directoryResults.length === 0 && !searchingUsers ? (
                 <p className="px-3 py-3 text-xs text-neutral-500 dark:text-neutral-400 text-center">
@@ -2842,61 +3099,55 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
               ) : (
                 directoryResults.map((user) => {
                   const hasStory = activeStoryUids.has(user.uid);
+                  const hasUnviewedStory = unviewedStoryUids.has(user.uid);
+                  const followed = isFollowingUser(user.uid);
+                  const busy = followBusyUids.has(user.uid);
                   return (
                     <div
                       key={user.uid}
-                      className="w-full px-3 py-2 rounded-2xl hover:bg-black/5 dark:hover:bg-white/10 transition-colors flex items-center gap-3"
+                      className="w-full px-2 py-2 rounded-2xl hover:bg-black/5 dark:hover:bg-white/10 transition-colors flex flex-wrap items-center justify-center gap-2"
                     >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (hasStory && onOpenStoryAuthor) {
-                            onOpenStoryAuthor(user.uid);
-                          } else {
-                            onOpenUserProfile?.(user);
-                          }
-                        }}
-                        aria-label={
-                          hasStory
-                            ? `View ${user.displayName}'s status`
-                            : `View ${user.displayName}'s profile`
-                        }
-                        className="relative shrink-0 active:scale-95 transition-transform"
-                      >
-                        <div
-                          className={`w-9 h-9 rounded-full flex items-center justify-center text-white text-xs font-semibold ${
-                            hasStory
-                              ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
-                              : ''
+                      <RecentChatUserPill
+                        peerProfile={user}
+                        isPeerOnline={onlineUids.has(user.uid)}
+                        hasStory={hasStory}
+                        hasUnviewedStory={hasUnviewedStory}
+                        onOpenProfileChoice={openProfileChoice}
+                        onOpenThread={() => openThreadWith(user)}
+                      />
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <DirectoryActionPillButton
+                          disabled={busy}
+                          onClick={() => void handleToggleFollow(user)}
+                          className={`px-3.5 py-2 rounded-full text-[11px] font-semibold flex items-center gap-1 ${
+                            followed
+                              ? 'folio-glass text-neutral-800 dark:text-neutral-100'
+                              : 'folio-glass-yellow'
                           }`}
-                          style={{ backgroundColor: user.avatarColor }}
                         >
-                          {user.displayName.slice(0, 1).toUpperCase()}
-                        </div>
-                        {onlineUids.has(user.uid) && (
-                          <span
-                            aria-label="Online"
-                            className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-yellow-400 ring-2 ring-white dark:ring-[#0B0B0B]"
-                          />
+                          {busy && <Loader2 className="w-3 h-3 animate-spin pointer-events-none" />}
+                          <span className="pointer-events-none">
+                            {followed ? 'Unfollow' : 'Follow'}
+                          </span>
+                        </DirectoryActionPillButton>
+                        {followed && (
+                          <DirectoryActionPillButton
+                            onClick={() => openThreadWith(user)}
+                            ariaLabel={`Message ${user.displayName}`}
+                            title="Message"
+                            className="folio-glass-yellow w-8 h-8 rounded-full flex items-center justify-center"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5 pointer-events-none" />
+                          </DirectoryActionPillButton>
                         )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openThreadWith(user)}
-                        className="min-w-0 flex-1 text-left flex items-center justify-between gap-2 active:scale-[0.99]"
-                      >
-                        <p className="text-xs font-medium text-black dark:text-white truncate">
-                          {user.displayName}
-                        </p>
-                        <span className="folio-glass-pill px-2.5 py-1 rounded-full text-[11px] font-medium text-neutral-700 dark:text-neutral-200 shrink-0">
-                          Chat
-                        </span>
-                      </button>
+                      </div>
                     </div>
                   );
                 })
               )}
             </div>
+            )}
+          </div>
           </div>
         </div>
 
@@ -2904,7 +3155,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
         <div
           className={`relative flex-col min-h-0 ${
             selectedPeer
-              ? 'flex-1 flex pt-[env(safe-area-inset-top)]'
+              ? 'flex-1 flex'
               : 'hidden md:flex md:pt-20 md:pb-24'
           }`}
         >
@@ -2923,22 +3174,31 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
           ) : (
             <>
               {/* Thread Header */}
-              <div className="relative z-10 shrink-0 px-4 py-2.5 flex items-center justify-between gap-2">
+              <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex justify-center px-3 sm:px-5 pt-[max(0.5rem,env(safe-area-inset-top))]">
                 {selectionMode ? (
-                  <>
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <button
-                        type="button"
-                        onClick={exitSelectionMode}
-                        aria-label="Cancel selection"
-                        className="folio-glass-pill w-8 h-8 rounded-full flex items-center justify-center text-neutral-700 dark:text-neutral-200 shrink-0 active:scale-95 transition-transform"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                      <p className="text-sm font-semibold text-black dark:text-white truncate tabular-nums">
-                        {selectedMessagesList.length} selected
-                      </p>
-                    </div>
+                  <div className="pointer-events-auto relative w-fit max-w-full rounded-full p-1 flex items-center gap-2">
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 z-0 rounded-full folio-glass"
+                    />
+                    <button
+                      type="button"
+                      {...cancelSelectHold.handlers}
+                      style={cancelSelectHold.style}
+                      onClick={() => {
+                        if (cancelSelectHold.shouldSuppressClick()) return;
+                        exitSelectionMode();
+                      }}
+                      aria-label="Cancel selection"
+                      className={`folio-glass-yellow relative touch-none select-none w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                        cancelSelectHold.lifting ? 'z-30' : 'z-10'
+                      }`}
+                    >
+                      <X className="w-3.5 h-3.5 pointer-events-none" />
+                    </button>
+                    <p className="relative z-10 text-[13px] font-semibold text-black dark:text-white truncate tabular-nums whitespace-nowrap">
+                      {selectedMessagesList.length} selected
+                    </p>
                     <button
                       type="button"
                       onClick={() => {
@@ -2948,112 +3208,155 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                           setSelectedMessageIds(new Set(displayedMessages.map((m) => m.id)));
                         }
                       }}
-                      className="folio-glass-pill px-3 py-1.5 rounded-full text-xs font-medium text-neutral-700 dark:text-neutral-200 shrink-0 active:scale-95 transition-transform"
+                      className="relative z-10 px-2.5 py-1 rounded-full text-[11px] font-medium text-neutral-800 dark:text-neutral-100 bg-black/[0.06] dark:bg-white/[0.1] hover:bg-black/[0.1] dark:hover:bg-white/[0.16] shrink-0 active:scale-95 transition whitespace-nowrap"
                     >
                       {selectedMessagesList.length === displayedMessages.length
                         ? 'Clear'
                         : 'Select all'}
                     </button>
-                  </>
+                  </div>
                 ) : (
-                  <>
-                    <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="pointer-events-auto relative w-fit max-w-full rounded-full p-1 flex items-center gap-1.5">
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 z-0 rounded-full folio-glass"
+                    />
+                    <button
+                      type="button"
+                      {...backHold.handlers}
+                      onClick={() => {
+                        if (backHold.shouldSuppressClick()) return;
+                        window.setTimeout(() => {
+                          setSelectedPeer(null);
+                          setSendError(null);
+                        }, 150);
+                      }}
+                      style={backHold.style}
+                      aria-label="Back to chats"
+                      className={`folio-glass-yellow relative touch-none select-none w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                        backHold.lifting ? 'z-30' : 'z-10'
+                      }`}
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5 pointer-events-none" />
+                    </button>
+
+                    <div className="relative z-10 flex items-center gap-1.5 min-w-0">
                       <button
                         type="button"
-                        {...backHold.handlers}
+                        {...(selectedPeer.uid !== profile.uid
+                          ? makeProfileHoldHandlers(selectedPeer)
+                          : {})}
                         onClick={() => {
-                          if (backHold.shouldSuppressClick()) return;
-                          window.setTimeout(() => {
-                            setSelectedPeer(null);
-                            setSendError(null);
-                          }, 150);
-                        }}
-                        style={backHold.style}
-                        aria-label="Back to chats"
-                        className={`folio-glass-button touch-none select-none w-9 h-9 rounded-full flex items-center justify-center text-neutral-700 dark:text-neutral-200 shrink-0 ${
-                          backHold.lifting ? 'relative z-20' : ''
-                        }`}
-                      >
-                        <ArrowLeft className="w-4 h-4 pointer-events-none" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
+                          if (profileHoldSuppressClickRef.current) {
+                            profileHoldSuppressClickRef.current = false;
+                            return;
+                          }
                           if (selectedPeer.uid === profile.uid) {
                             if (activeStoryUids.has(profile.uid)) {
                               onOpenStoryAuthor?.(profile.uid);
                             } else {
                               onOpenStoryComposer?.();
                             }
-                          } else if (activeStoryUids.has(selectedPeer.uid) && onOpenStoryAuthor) {
-                            onOpenStoryAuthor(selectedPeer.uid);
                           } else {
-                            onOpenUserProfile?.(selectedPeer);
+                            openProfileChoice(selectedPeer);
                           }
                         }}
                         aria-label={
-                          activeStoryUids.has(selectedPeer.uid)
-                            ? `View ${selectedPeer.displayName}'s status`
-                            : `View ${selectedPeer.displayName}'s profile`
+                          selectedPeer.uid === profile.uid
+                            ? activeStoryUids.has(profile.uid)
+                              ? 'View your status'
+                              : 'Add status'
+                            : `View ${selectedPeer.displayName}'s photo or status`
                         }
-                        className="relative shrink-0 active:scale-95 transition-transform"
+                        className="relative shrink-0 active:scale-95 transition-transform touch-manipulation"
                       >
                         <div
-                          className={`w-9 h-9 rounded-full flex items-center justify-center text-white text-xs font-semibold ${
+                          className={`rounded-full ${
                             activeStoryUids.has(selectedPeer.uid)
-                              ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                              ? selectedPeer.uid === profile.uid || unviewedStoryUids.has(selectedPeer.uid)
+                                ? 'ring-2 ring-yellow-400 ring-offset-1 ring-offset-white/70 dark:ring-offset-zinc-900/70'
+                                : 'ring-2 ring-neutral-300 dark:ring-neutral-600 ring-offset-1 ring-offset-white/70 dark:ring-offset-zinc-900/70 opacity-80'
                               : ''
                           }`}
-                          style={{ backgroundColor: selectedPeer.avatarColor }}
                         >
-                          {selectedPeer.displayName.slice(0, 1).toUpperCase()}
+                          <UserAvatar
+                            uid={selectedPeer.uid}
+                            name={selectedPeer.displayName}
+                            avatarColor={selectedPeer.avatarColor}
+                            avatarUrl={selectedPeer.avatarUrl}
+                            className="w-8 h-8"
+                            textClassName="text-[11px] font-semibold"
+                          />
                         </div>
                         {selectedPeer.uid !== profile.uid && onlineUids.has(selectedPeer.uid) && (
                           <span
                             aria-label="Online"
-                            className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-yellow-400 ring-2 ring-white dark:ring-[#0B0B0B]"
+                            className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-yellow-400 ring-[1.5px] ring-white/90 dark:ring-zinc-900/90"
                           />
                         )}
                       </button>
                       <button
                         type="button"
                         disabled={selectedPeer.uid === profile.uid}
+                        {...(selectedPeer.uid !== profile.uid
+                          ? makeProfileHoldHandlers(selectedPeer)
+                          : {})}
                         onClick={() => {
+                          if (profileHoldSuppressClickRef.current) {
+                            profileHoldSuppressClickRef.current = false;
+                            return;
+                          }
                           if (selectedPeer.uid !== profile.uid) {
-                            onOpenUserProfile?.(selectedPeer);
+                            openProfileChoice(selectedPeer);
                           }
                         }}
                         className={`min-w-0 text-left ${
+                          hasHeaderCallButtons ? 'pr-1' : 'pr-2'
+                        } ${
                           selectedPeer.uid !== profile.uid ? 'hover:opacity-75 cursor-pointer' : 'cursor-default'
                         }`}
                       >
-                        <p className="text-sm font-semibold text-black dark:text-white truncate">
+                        <p className="text-[13px] font-semibold leading-none text-black dark:text-white truncate whitespace-nowrap">
                           {selectedPeer.displayName}
                         </p>
                       </button>
                     </div>
 
-                    {selectedPeer.uid !== profile.uid && onStartCall && (
-                      <div className="flex items-center gap-1.5 shrink-0">
+                    {hasHeaderCallButtons && onStartCall && (
+                      <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
-                          onClick={() => onStartCall(selectedPeer, 'audio')}
+                          {...audioCallHold.handlers}
+                          style={audioCallHold.style}
+                          onClick={() => {
+                            if (audioCallHold.shouldSuppressClick()) return;
+                            onStartCall(selectedPeer, 'audio');
+                          }}
                           aria-label={`Audio call ${selectedPeer.displayName}`}
-                          className="folio-glass-button w-9 h-9 rounded-full flex items-center justify-center text-neutral-700 dark:text-neutral-200 hover:text-black dark:hover:text-white active:scale-95 transition-transform"
+                          className={`folio-glass-yellow relative touch-none select-none w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                            audioCallHold.lifting ? 'z-30' : 'z-10'
+                          }`}
                         >
-                          <Phone className="w-4 h-4" />
+                          <Phone className="w-3.5 h-3.5 pointer-events-none" />
                         </button>
                         <button
                           type="button"
-                          onClick={() => onStartCall(selectedPeer, 'video')}
+                          {...videoCallHold.handlers}
+                          style={videoCallHold.style}
+                          onClick={() => {
+                            if (videoCallHold.shouldSuppressClick()) return;
+                            onStartCall(selectedPeer, 'video');
+                          }}
                           aria-label={`Video call ${selectedPeer.displayName}`}
-                          className="folio-glass-button w-9 h-9 rounded-full flex items-center justify-center text-neutral-700 dark:text-neutral-200 hover:text-black dark:hover:text-white active:scale-95 transition-transform"
+                          className={`folio-glass-yellow relative touch-none select-none w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                            videoCallHold.lifting ? 'z-30' : 'z-10'
+                          }`}
                         >
-                          <Video className="w-4 h-4" />
+                          <Video className="w-3.5 h-3.5 pointer-events-none" />
                         </button>
                       </div>
                     )}
-                  </>
+                  </div>
                 )}
               </div>
 
@@ -3064,8 +3367,9 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                   holdCancelledByMoveRef.current = true;
                   clearHoldTimer();
                 }}
-                className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col px-4 pt-3 transition-[padding-bottom] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+                className="relative z-0 isolate [contain:paint] flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col px-4 bg-white dark:bg-[#0B0B0B] transition-[padding-bottom] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
                 style={{
+                  paddingTop: 'calc(3.8rem + env(safe-area-inset-top))',
                   paddingBottom: selectionMode
                     ? `calc(4.75rem + env(safe-area-inset-bottom))`
                     : `calc(${
@@ -3338,6 +3642,94 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                                 )}
 
                                 {messageBodyText && (() => {
+                                  const voice = parseVoiceMessageText(messageBodyText);
+                                  if (voice) {
+                                    return isMine ? (
+                                      <UnifiedSentBubble
+                                        withTail
+                                        className="w-fit max-w-[82%] mr-2.5 px-3 py-2 text-[#1A1604] dark:text-[#FEF9C3]"
+                                      >
+                                        <VoiceMessageBubble
+                                          chatId={activeChatId || undefined}
+                                          mediaId={voice.mediaId}
+                                          durationSec={voice.durationSec}
+                                          remoteUrl={voice.remoteUrl}
+                                          peaks={voice.peaks}
+                                          isMine
+                                        />
+                                      </UnifiedSentBubble>
+                                    ) : (
+                                      <UnifiedReceivedBubble
+                                        withTail
+                                        className="w-fit max-w-[82%] ml-2.5 px-3 py-2 text-black dark:text-white"
+                                      >
+                                        <VoiceMessageBubble
+                                          chatId={activeChatId || undefined}
+                                          mediaId={voice.mediaId}
+                                          durationSec={voice.durationSec}
+                                          remoteUrl={voice.remoteUrl}
+                                          peaks={voice.peaks}
+                                          isMine={false}
+                                        />
+                                      </UnifiedReceivedBubble>
+                                    );
+                                  }
+
+                                  const gif = parseGifMessageText(messageBodyText);
+                                  if (gif) {
+                                    const openGifLightbox = () => {
+                                      if (suppressNextClickRef.current) {
+                                        suppressNextClickRef.current = false;
+                                        return;
+                                      }
+                                      setLightboxGallery({
+                                        items: [
+                                          {
+                                            kind: 'image',
+                                            src: gif.url,
+                                            title: gif.title || 'GIF',
+                                          },
+                                        ],
+                                        index: 0,
+                                        allowSave: true,
+                                      });
+                                    };
+                                    const gifContent = (
+                                      <button
+                                        type="button"
+                                        onClick={openGifLightbox}
+                                        aria-label={gif.title ? `Open GIF: ${gif.title}` : 'Open GIF'}
+                                        style={{ aspectRatio: String(gif.aspectRatio) }}
+                                        className="relative block w-[220px] sm:w-[248px] max-w-full rounded-[14px] overflow-hidden bg-black/10 dark:bg-white/10 active:scale-[0.98] transition-transform"
+                                      >
+                                        <img
+                                          src={gif.url}
+                                          alt={gif.title || 'GIF'}
+                                          loading="lazy"
+                                          className="w-full h-full object-cover"
+                                        />
+                                        <span className="pointer-events-none absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-black/55 backdrop-blur-sm text-[9px] font-bold tracking-wider uppercase text-white">
+                                          GIF
+                                        </span>
+                                      </button>
+                                    );
+                                    return isMine ? (
+                                      <UnifiedSentBubble
+                                        withTail
+                                        className="w-fit max-w-[78%] mr-2.5 p-1.5 text-[#1A1604] dark:text-[#FEF9C3]"
+                                      >
+                                        {gifContent}
+                                      </UnifiedSentBubble>
+                                    ) : (
+                                      <UnifiedReceivedBubble
+                                        withTail
+                                        className="w-fit max-w-[78%] ml-2.5 p-1.5 text-black dark:text-white"
+                                      >
+                                        {gifContent}
+                                      </UnifiedReceivedBubble>
+                                    );
+                                  }
+
                                   const bundle = parseMediaMessageList(messageBodyText);
                                   if (bundle) {
                                     const openMedia = (
@@ -3548,7 +3940,14 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                   ref={attachMenuRef}
                   className="max-w-2xl mx-auto flex flex-col items-start gap-1.5 pointer-events-auto"
                 >
-                  {attachMenuOpen && (
+                  {gifPickerOpen && !recordingVoice && (
+                    <GifPickerPopover
+                      onSelect={(gif) => void handleSendGif(gif)}
+                      onClose={() => setGifPickerOpen(false)}
+                    />
+                  )}
+
+                  {attachMenuOpen && !recordingVoice && (
                     <div className="folio-glass rounded-3xl p-2 w-fit max-w-full space-y-1 animate-folio-enter">
                       <button
                         type="button"
@@ -3582,6 +3981,56 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                           </p>
                           <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
                             Clips from your device
+                          </p>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          dismissKeyboard();
+                          setAttachMenuOpen(false);
+                          setGifPickerOpen(true);
+                        }}
+                        className="w-full text-left px-3 py-2.5 rounded-2xl hover:bg-black/5 dark:hover:bg-white/10 transition-colors flex items-center gap-3 active:scale-[0.99]"
+                      >
+                        <div className="folio-glass-pill w-9 h-9 rounded-full flex items-center justify-center text-black dark:text-white shrink-0">
+                          <svg
+                            viewBox="0 0 24 24"
+                            className="w-4 h-4 pointer-events-none"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <rect
+                              x="2.5"
+                              y="5"
+                              width="19"
+                              height="14"
+                              rx="4"
+                              stroke="currentColor"
+                              strokeWidth="1.65"
+                            />
+                            <text
+                              x="12"
+                              y="14.7"
+                              textAnchor="middle"
+                              fill="currentColor"
+                              fontSize="7.4"
+                              fontWeight="800"
+                              letterSpacing="0.2"
+                              fontFamily="ui-sans-serif, system-ui, -apple-system, sans-serif"
+                            >
+                              GIF
+                            </text>
+                          </svg>
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-black dark:text-white whitespace-nowrap">
+                            Search GIFs
+                          </p>
+                          <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
+                            Powered by GIPHY
                           </p>
                         </div>
                       </button>
@@ -3924,91 +4373,167 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                     <p className="text-xs text-red-600 dark:text-red-400 px-1">{sendError}</p>
                   )}
 
-                  <div className="w-full flex items-end gap-2">
-                    <button
-                      type="button"
-                      {...attachHold.handlers}
-                      onClick={() => {
-                        if (attachHold.shouldSuppressClick()) return;
-                        setAttachMenuOpen((v) => !v);
-                      }}
-                      style={attachHold.style}
-                      title="Attachments"
-                      aria-label="Attachments"
-                      aria-expanded={attachMenuOpen}
-                      className={`folio-glass-button touch-none select-none w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
-                        attachHold.lifting ? 'relative z-20' : ''
-                      } ${
-                        attachMenuOpen || attachedArticle || pendingMedia.length > 0
-                          ? 'text-black dark:text-white'
-                          : 'text-neutral-700 dark:text-neutral-200'
-                      }`}
-                    >
-                      <Plus
-                        className={`w-4 h-4 pointer-events-none transition-transform duration-200 ${
-                          attachMenuOpen ? 'rotate-45' : ''
-                        }`}
-                      />
-                    </button>
-
-                    <div
-                      {...msgBarHold.handlers}
-                      style={msgBarHold.style}
-                      className={`flex-1 min-w-0 flex rounded-[20px] ${
-                        msgBarHold.lifting ? 'relative z-20 ' : ''
-                      }${
-                        msgBarHold.held ? 'folio-no-select touch-none' : composerHeight < 132 ? 'touch-none' : 'touch-pan-y'
-                      }`}
-                    >
-                      <textarea
-                        ref={composerRef}
-                        rows={1}
-                        value={draft}
-                        onChange={(e) => setDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                            e.preventDefault();
-                            void handleSend();
-                          }
+                  {recordingVoice ? (
+                    <VoiceRecorderBar
+                      onCancel={() => setRecordingVoice(false)}
+                      onSend={(voice) => handleSendVoice(voice)}
+                    />
+                  ) : (
+                    <div className="w-full flex items-end gap-2">
+                      <button
+                        type="button"
+                        {...attachHold.handlers}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          if (attachHold.shouldSuppressClick()) return;
+                          setGifPickerOpen(false);
+                          setAttachMenuOpen((v) => !v);
                         }}
-                        maxLength={2000}
-                        placeholder={`Message ${selectedPeer.displayName}…`}
-                        className={`folio-glass-subtle w-full min-h-10 max-h-[132px] resize-none rounded-[20px] px-4 py-[8px] text-sm leading-[22px] text-black dark:text-white placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20 transition-[height] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                          msgBarHold.held
-                            ? 'folio-no-select pointer-events-none touch-none'
-                            : composerHeight < 132
-                              ? 'touch-none overflow-hidden'
-                              : 'touch-pan-y overflow-y-auto no-scrollbar'
+                        style={attachHold.style}
+                        title="Attachments"
+                        aria-label="Attachments"
+                        aria-expanded={attachMenuOpen}
+                        className={`folio-glass-yellow relative touch-none select-none w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
+                          attachHold.lifting ? 'z-30' : 'z-10'
                         }`}
-                      />
-                    </div>
-
-                    <button
-                      type="submit"
-                      {...sendHold.handlers}
-                      onMouseDown={(e) => e.preventDefault()}
-                      style={sendHold.style}
-                      aria-disabled={
-                        sending || (!draft.trim() && !attachedArticle && pendingMedia.length === 0)
-                      }
-                      aria-label="Send message"
-                      className={`folio-glass-yellow touch-none select-none w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
-                        sendHold.lifting ? 'relative z-20' : ''
-                      } ${sendPulse && !sendHold.lifting ? 'animate-send-pulse' : ''}`}
-                    >
-                      {sending ? (
-                        <Loader2 className="w-4 h-4 pointer-events-none animate-spin opacity-85" />
-                      ) : (
-                        <Send
-                          className={`w-4 h-4 pointer-events-none transition-opacity ${
-                            !draft.trim() && !attachedArticle && pendingMedia.length === 0
-                              ? 'opacity-45'
-                              : 'opacity-100'
+                      >
+                        <Plus
+                          className={`w-4 h-4 pointer-events-none transition-transform duration-200 ${
+                            attachMenuOpen ? 'rotate-45' : ''
+                          } ${
+                            attachMenuOpen || attachedArticle || pendingMedia.length > 0
+                              ? 'opacity-100'
+                              : 'opacity-85'
                           }`}
                         />
-                      )}
-                    </button>
-                  </div>
+                      </button>
+
+                      <div
+                        {...msgBarHold.handlers}
+                        style={msgBarHold.style}
+                        className={`relative flex-1 min-w-0 flex rounded-[20px] ${
+                          msgBarHold.lifting ? 'z-30 ' : 'z-10 '
+                        }${
+                          msgBarHold.held ? 'folio-no-select touch-none' : composerHeight < 132 ? 'touch-none' : 'touch-pan-y'
+                        }`}
+                      >
+                        <textarea
+                          ref={composerRef}
+                          rows={1}
+                          value={draft}
+                          onChange={(e) => setDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                              e.preventDefault();
+                              void handleSend();
+                            }
+                          }}
+                          maxLength={2000}
+                          placeholder={`Message ${selectedPeer.displayName}…`}
+                          className={`folio-glass-subtle w-full min-h-10 max-h-[132px] resize-none rounded-[20px] pl-4 pr-12 py-[8px] text-sm leading-[22px] text-black dark:text-white placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20 transition-[height] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                            msgBarHold.held
+                              ? 'folio-no-select pointer-events-none touch-none'
+                              : composerHeight < 132
+                                ? 'touch-none overflow-hidden'
+                                : 'touch-pan-y overflow-y-auto no-scrollbar'
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            dismissKeyboard();
+                            setAttachMenuOpen(false);
+                            setGifPickerOpen((v) => !v);
+                          }}
+                          aria-label="Send a GIF"
+                          title="GIFs"
+                          className={`absolute right-1.5 bottom-1.5 w-7 h-7 rounded-full flex items-center justify-center transition-all active:scale-90 ${
+                            gifPickerOpen
+                              ? 'bg-black text-white dark:bg-white dark:text-black shadow-sm'
+                              : 'folio-glass-pill text-neutral-700 hover:text-black dark:text-neutral-200 dark:hover:text-white'
+                          }`}
+                        >
+                          <svg
+                            viewBox="0 0 24 24"
+                            className="w-4 h-4 pointer-events-none"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <rect
+                              x="2.5"
+                              y="5"
+                              width="19"
+                              height="14"
+                              rx="4"
+                              stroke="currentColor"
+                              strokeWidth="1.65"
+                            />
+                            <text
+                              x="12"
+                              y="14.7"
+                              textAnchor="middle"
+                              fill="currentColor"
+                              fontSize="7.4"
+                              fontWeight="800"
+                              letterSpacing="0.2"
+                              fontFamily="ui-sans-serif, system-ui, -apple-system, sans-serif"
+                            >
+                              GIF
+                            </text>
+                          </svg>
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        {...micHold.handlers}
+                        onMouseDown={(e) => e.preventDefault()}
+                        style={micHold.style}
+                        onClick={() => {
+                          if (micHold.shouldSuppressClick()) return;
+                          dismissKeyboard();
+                          setAttachMenuOpen(false);
+                          setGifPickerOpen(false);
+                          setRecordingVoice(true);
+                        }}
+                        aria-label="Record voice message"
+                        title="Voice message"
+                        className={`folio-glass-yellow relative touch-none select-none w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
+                          micHold.lifting ? 'z-30' : 'z-10'
+                        }`}
+                      >
+                        <Mic className="w-4 h-4 pointer-events-none" />
+                      </button>
+
+                      <button
+                        type="submit"
+                        {...sendHold.handlers}
+                        onMouseDown={(e) => e.preventDefault()}
+                        style={sendHold.style}
+                        aria-disabled={
+                          sending || (!draft.trim() && !attachedArticle && pendingMedia.length === 0)
+                        }
+                        aria-label="Send message"
+                        className={`folio-glass-yellow relative touch-none select-none w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
+                          sendHold.lifting ? 'z-30' : 'z-10'
+                        } ${sendPulse && !sendHold.lifting ? 'animate-send-pulse' : ''}`}
+                      >
+                        {sending ? (
+                          <Loader2 className="w-4 h-4 pointer-events-none animate-spin opacity-85" />
+                        ) : (
+                          <Send
+                            className={`w-4 h-4 pointer-events-none transition-opacity ${
+                              !draft.trim() && !attachedArticle && pendingMedia.length === 0
+                                ? 'opacity-45'
+                                : 'opacity-100'
+                            }`}
+                          />
+                        )}
+                      </button>
+                    </div>
+                  )}
                 </div>
               </form>
                 </>
@@ -4162,6 +4687,77 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                       )}
 
                       {focusedBody && (() => {
+                        const voice = parseVoiceMessageText(focusedBody);
+                        if (voice) {
+                          return isMine ? (
+                            <div onClick={(e) => e.stopPropagation()} className="w-fit max-w-[82%] mr-2.5">
+                              <UnifiedSentBubble
+                                withTail
+                                className="w-full px-3 py-2 text-[#1A1604] dark:text-[#FEF9C3]"
+                              >
+                                <VoiceMessageBubble
+                                  chatId={activeChatId || undefined}
+                                  mediaId={voice.mediaId}
+                                  durationSec={voice.durationSec}
+                                  remoteUrl={voice.remoteUrl}
+                                  peaks={voice.peaks}
+                                  isMine
+                                />
+                              </UnifiedSentBubble>
+                            </div>
+                          ) : (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="folio-glass-pill w-fit max-w-[82%] rounded-2xl px-3 py-2 text-black dark:text-white"
+                            >
+                              <VoiceMessageBubble
+                                chatId={activeChatId || undefined}
+                                mediaId={voice.mediaId}
+                                durationSec={voice.durationSec}
+                                remoteUrl={voice.remoteUrl}
+                                peaks={voice.peaks}
+                                isMine={false}
+                              />
+                            </div>
+                          );
+                        }
+
+                        const gif = parseGifMessageText(focusedBody);
+                        if (gif) {
+                          const gifNode = (
+                            <div
+                              style={{ aspectRatio: String(gif.aspectRatio) }}
+                              className="relative w-[220px] max-w-full rounded-[14px] overflow-hidden bg-black/10 dark:bg-white/10"
+                            >
+                              <img
+                                src={gif.url}
+                                alt={gif.title || 'GIF'}
+                                className="w-full h-full object-cover"
+                              />
+                              <span className="pointer-events-none absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-black/55 backdrop-blur-sm text-[9px] font-bold tracking-wider uppercase text-white">
+                                GIF
+                              </span>
+                            </div>
+                          );
+                          return isMine ? (
+                            <div onClick={(e) => e.stopPropagation()} className="w-fit max-w-[78%] mr-2.5">
+                              <UnifiedSentBubble
+                                withTail
+                                className="w-full p-1.5 text-[#1A1604] dark:text-[#FEF9C3]"
+                              >
+                                {gifNode}
+                              </UnifiedSentBubble>
+                            </div>
+                          ) : (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="folio-glass-pill w-fit max-w-[78%] rounded-2xl p-1.5 text-black dark:text-white"
+                            >
+                              {gifNode}
+                            </div>
+                          );
+                        }
+
                         const bundle = parseMediaMessageList(focusedBody);
                         if (bundle) {
                           const previewViewsUsed = mediaViewsMap[message.id] || 0;
@@ -4369,12 +4965,14 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div className="relative shrink-0">
-                          <div
-                            className="w-8 h-8 rounded-full flex items-center justify-center text-white text-xs font-semibold"
-                            style={{ backgroundColor: peer.avatarColor }}
-                          >
-                            {peer.displayName.slice(0, 1).toUpperCase()}
-                          </div>
+                          <UserAvatar
+                            uid={peer.uid}
+                            name={peer.displayName}
+                            avatarColor={peer.avatarColor}
+                            avatarUrl={peer.avatarUrl}
+                            className="w-8 h-8"
+                            textClassName="text-xs font-semibold"
+                          />
                           {peer.uid !== profile.uid && onlineUids.has(peer.uid) && (
                             <span
                               aria-label="Online"
@@ -4778,6 +5376,44 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
           </div>
         );
       })()}
+      {profileChoiceTarget && (
+        <ProfileChoicePopup
+          uid={profileChoiceTarget.uid}
+          name={profileChoiceTarget.displayName}
+          handle={profileChoiceTarget.handle}
+          avatarColor={profileChoiceTarget.avatarColor}
+          avatarUrl={profileChoiceTarget.avatarUrl}
+          hasStatus={activeStoryUids.has(profileChoiceTarget.uid)}
+          onViewDp={() => setViewingDpTarget(profileChoiceTarget)}
+          onViewStatus={
+            onOpenStoryAuthor
+              ? () => onOpenStoryAuthor(profileChoiceTarget.uid)
+              : undefined
+          }
+          onViewProfile={
+            onOpenUserProfile
+              ? () => onOpenUserProfile(profileChoiceTarget)
+              : undefined
+          }
+          onClose={() => setProfileChoiceTarget(null)}
+        />
+      )}
+
+      {viewingDpTarget && (
+        <ProfilePhotoViewerModal
+          uid={viewingDpTarget.uid}
+          name={viewingDpTarget.displayName}
+          handle={viewingDpTarget.handle}
+          avatarColor={viewingDpTarget.avatarColor}
+          avatarUrl={viewingDpTarget.avatarUrl}
+          onClose={() => setViewingDpTarget(null)}
+          onViewStatus={
+            activeStoryUids.has(viewingDpTarget.uid) && onOpenStoryAuthor
+              ? () => onOpenStoryAuthor(viewingDpTarget.uid)
+              : undefined
+          }
+        />
+      )}
     </main>
   );
 };

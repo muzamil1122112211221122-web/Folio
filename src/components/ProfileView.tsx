@@ -1,22 +1,40 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AtSign,
   BookOpen,
   Bookmark,
+  Camera,
   Check,
   Edit3,
   Loader2,
   LogOut,
   Plus,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
 import { fetchArticleSummary } from '../services/wikipedia';
 import { useOnlineUsers } from '../services/presence';
 import { useActiveStoryAuthorUids } from '../services/stories';
-import { AVATAR_COLORS, updateAccountProfile } from '../services/social';
+import {
+  AVATAR_COLORS,
+  getHandleProfile,
+  HANDLE_REGEX,
+  MAX_DISPLAY_NAME_LENGTH,
+  MAX_HANDLE_LENGTH,
+  normalizeHandle,
+  sanitizeHandleInput,
+  updateAccountProfile,
+  uploadProfileAvatar,
+  validateHandleMessage,
+} from '../services/social';
 import type { FollowEdgeItem, UserProfile } from '../types/social';
 import type { HistoryArticleItem, SavedArticleItem } from '../types/wiki';
 import { DraggableSegmentedControl } from './DraggableSegmentedControl';
+import { AvatarCropModal } from './AvatarCropModal';
+import { ProfileChoicePopup } from './ProfileChoicePopup';
+import { ProfilePhotoViewerModal } from './ProfilePhotoViewerModal';
+import { UserAvatar } from './UserAvatar';
 
 interface ProfileViewProps {
   profile: UserProfile;
@@ -44,6 +62,9 @@ interface CoverEntry {
   thumbnail?: string;
   timestamp: number;
 }
+
+const PRONOUN_PRESETS = ['he/him', 'she/her', 'they/them', 'he/they', 'she/they'] as const;
+const GENDER_PRESETS = ['Male', 'Female', 'Non-binary', 'Prefer not to say'] as const;
 
 const COVER_ACCENTS = [
   'from-neutral-900 via-neutral-800 to-stone-700',
@@ -79,11 +100,29 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 }) => {
   const onlineUids = useOnlineUsers();
   const activeStoryUids = useActiveStoryAuthorUids(profile.uid);
+  const dpInputRef = useRef<HTMLInputElement>(null);
+
   const [gridTab, setGridTab] = useState<ProfileGridTab>('read');
   const [editing, setEditing] = useState(false);
+
   const [displayName, setDisplayName] = useState(profile.displayName);
+  const [handleInput, setHandleInput] = useState(profile.handle);
+  const [handleInputWarn, setHandleInputWarn] = useState<string | null>(null);
+  const [checkingHandle, setCheckingHandle] = useState(false);
+  const [handleAvailable, setHandleAvailable] = useState<boolean | null>(null);
+
   const [bio, setBio] = useState(profile.bio || '');
   const [avatarColor, setAvatarColor] = useState(profile.avatarColor || AVATAR_COLORS[0]);
+  const [avatarUrl, setAvatarUrl] = useState(profile.avatarUrl || '');
+  const [uploadingDp, setUploadingDp] = useState(false);
+  const [cropImageSrc, setCropImageSrc] = useState<string | null>(null);
+  const [viewingDp, setViewingDp] = useState(false);
+  const [showDpChoice, setShowDpChoice] = useState(false);
+
+  const [pronouns, setPronouns] = useState(profile.pronouns || '');
+  const [gender, setGender] = useState(profile.gender || '');
+  const [customGenderMode, setCustomGenderMode] = useState(false);
+
   const [saving, setSaving] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -93,9 +132,61 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
   useEffect(() => {
     setDisplayName(profile.displayName);
+    setHandleInput(profile.handle);
     setBio(profile.bio || '');
     setAvatarColor(profile.avatarColor || AVATAR_COLORS[0]);
+    setAvatarUrl(profile.avatarUrl || '');
+    setPronouns(profile.pronouns || '');
+    const g = profile.gender || '';
+    setGender(g);
+    setCustomGenderMode(
+      Boolean(g) && !(GENDER_PRESETS as readonly string[]).includes(g)
+    );
+    setHandleInputWarn(null);
   }, [profile]);
+
+  useEffect(() => {
+    return () => {
+      if (cropImageSrc) {
+        URL.revokeObjectURL(cropImageSrc);
+      }
+    };
+  }, [cropImageSrc]);
+
+  // Live @username availability check when user edits their handle
+  useEffect(() => {
+    const clean = normalizeHandle(handleInput);
+    if (!editing || clean === normalizeHandle(profile.handle)) {
+      setHandleAvailable(null);
+      setCheckingHandle(false);
+      return;
+    }
+    if (!HANDLE_REGEX.test(clean)) {
+      setHandleAvailable(null);
+      setCheckingHandle(false);
+      return;
+    }
+
+    let cancelled = false;
+    setCheckingHandle(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const existing = await getHandleProfile(clean);
+        if (!cancelled) {
+          setHandleAvailable(!existing || existing.uid === profile.uid);
+        }
+      } catch {
+        if (!cancelled) setHandleAvailable(null);
+      } finally {
+        if (!cancelled) setCheckingHandle(false);
+      }
+    }, 280);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [handleInput, editing, profile.handle, profile.uid]);
 
   const entries: CoverEntry[] = useMemo(() => {
     if (gridTab === 'read') {
@@ -145,34 +236,132 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     };
   }, [entries, coverCache]);
 
+  const closeCropModal = () => {
+    setCropImageSrc(null);
+  };
+
+  const persistDpChange = async (nextAvatarUrl: string, noticeText: string) => {
+    const canUseEditedHandle =
+      editing &&
+      !validateHandleMessage(normalizeHandle(handleInput)) &&
+      (normalizeHandle(handleInput) === normalizeHandle(profile.handle) ||
+        handleAvailable !== false);
+
+    const updated = await updateAccountProfile({
+      uid: profile.uid,
+      handle: canUseEditedHandle ? normalizeHandle(handleInput) : profile.handle,
+      previousHandle: profile.handle,
+      displayName: editing && displayName.trim() ? displayName : profile.displayName,
+      bio: editing ? bio : profile.bio || '',
+      avatarColor: editing ? avatarColor : profile.avatarColor,
+      avatarUrl: nextAvatarUrl,
+      pronouns: editing ? pronouns : profile.pronouns || '',
+      gender: editing ? gender : profile.gender || '',
+      email: profile.email,
+      createdAt: profile.createdAt,
+    });
+    setAvatarUrl(nextAvatarUrl);
+    onProfileUpdated(updated);
+    setSaveNotice(noticeText);
+    window.setTimeout(() => setSaveNotice(null), 1600);
+  };
+
+  const handleDpFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) {
+      e.target.value = '';
+      return;
+    }
+    if (file.type && !file.type.startsWith('image/')) {
+      setSaveError('Please choose an image file.');
+      e.target.value = '';
+      return;
+    }
+    const objectUrl = URL.createObjectURL(file);
+    e.target.value = '';
+    setSaveError(null);
+    setCropImageSrc(objectUrl);
+  };
+
+  const handleConfirmCroppedDp = async (croppedFile: File) => {
+    setUploadingDp(true);
+    setSaveError(null);
+    try {
+      const uploadedUrl = await uploadProfileAvatar(profile.uid, croppedFile);
+      await persistDpChange(uploadedUrl, 'Photo saved');
+      closeCropModal();
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Could not upload profile photo.');
+      closeCropModal();
+    } finally {
+      setUploadingDp(false);
+    }
+  };
+
+  const handleRemoveDp = async () => {
+    setUploadingDp(true);
+    setSaveError(null);
+    try {
+      await persistDpChange('', 'Photo removed');
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Could not remove profile photo.');
+    } finally {
+      setUploadingDp(false);
+    }
+  };
+
+  const handleHandleTextChange = (rawVal: string) => {
+    const stripped = rawVal.replace(/^@+/, '').toLowerCase();
+    const hasDisallowed = /\s|[^a-z0-9_.]/.test(stripped);
+    if (hasDisallowed) {
+      setHandleInputWarn('Only letters, numbers, underscores (_), and dots (.) allowed — no spaces.');
+    } else {
+      setHandleInputWarn(null);
+    }
+    setHandleInput(sanitizeHandleInput(rawVal));
+  };
+
+  const cleanHandle = normalizeHandle(handleInput);
+  const handleError = validateHandleMessage(cleanHandle);
+  const handleChanged = cleanHandle !== normalizeHandle(profile.handle);
+
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (handleError) {
+      setSaveError(handleError);
+      return;
+    }
+    if (handleChanged && handleAvailable === false) {
+      setSaveError(`@${cleanHandle} is already taken.`);
+      return;
+    }
+
     setSaving(true);
     setSaveError(null);
     setSaveNotice(null);
 
     try {
-      await updateAccountProfile({
+      const updated = await updateAccountProfile({
         uid: profile.uid,
-        handle: profile.handle,
+        handle: cleanHandle,
+        previousHandle: profile.handle,
         displayName,
         bio,
         avatarColor,
+        avatarUrl,
+        pronouns: pronouns.trim(),
+        gender: gender.trim(),
+        email: profile.email,
+        createdAt: profile.createdAt,
       });
-      onProfileUpdated({
-        ...profile,
-        displayName: displayName.trim() || profile.displayName,
-        bio: bio.trim(),
-        avatarColor,
-        updatedAt: Date.now(),
-      });
+      onProfileUpdated(updated);
       setSaveNotice('Saved!');
       window.setTimeout(() => {
         setEditing(false);
         setSaveNotice(null);
-      }, 500);
-    } catch {
-      setSaveError('Could not update profile right now.');
+      }, 550);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Could not update profile right now.');
     } finally {
       setSaving(false);
     }
@@ -180,36 +369,58 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
   return (
     <main className="max-w-3xl mx-auto px-3 sm:px-6 pt-4 pb-16 space-y-6 animate-folio-enter">
+      <input
+        ref={dpInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={handleDpFileChange}
+      />
+
       {/* Instagram-style Full Page Profile Header */}
       <section className="folio-glass rounded-3xl p-5 sm:p-7 space-y-5">
         <div className="flex items-center gap-5 sm:gap-8">
-          {/* Large Avatar (Tap to view status or add one) */}
+          {/* Large Avatar (Tap to view DP, choose DP/status if active, or pick photo while editing) */}
           <div className="relative shrink-0">
             <button
               type="button"
               onClick={() => {
-                if (activeStoryUids.has(profile.uid)) {
-                  onOpenStory?.();
+                if (editing) {
+                  dpInputRef.current?.click();
+                } else if (activeStoryUids.has(profile.uid)) {
+                  setShowDpChoice(true);
                 } else {
-                  onAddStory?.();
+                  setViewingDp(true);
                 }
               }}
               aria-label={
-                activeStoryUids.has(profile.uid) ? 'View your status' : 'Add status'
+                editing
+                  ? 'Change profile photo'
+                  : activeStoryUids.has(profile.uid)
+                    ? 'View profile photo or status'
+                    : 'View profile photo'
               }
-              className="block rounded-full active:scale-95 transition-transform focus:outline-none"
+              className="block rounded-full active:scale-95 transition-transform focus:outline-none cursor-pointer"
             >
               <div
-                className={`w-20 h-20 sm:w-24 sm:h-24 rounded-full flex items-center justify-center text-white text-2xl sm:text-3xl font-semibold shadow-lg ${
+                className={`rounded-full shadow-lg ${
                   activeStoryUids.has(profile.uid)
                     ? 'ring-[3px] ring-yellow-400 ring-offset-[3px] ring-offset-white dark:ring-offset-[#0B0B0B]'
                     : 'ring-4 ring-white/70 dark:ring-white/10'
                 }`}
-                style={{ backgroundColor: avatarColor }}
               >
-                {profile.displayName.slice(0, 1).toUpperCase()}
+                <UserAvatar
+                  uid={profile.uid}
+                  name={profile.displayName}
+                  avatarColor={avatarColor}
+                  avatarUrl={editing ? avatarUrl : profile.avatarUrl || ''}
+                  allowEmptyAvatar
+                  className="w-20 h-20 sm:w-24 sm:h-24"
+                  textClassName="text-2xl sm:text-3xl font-semibold"
+                />
               </div>
             </button>
+
             {onAddStory && (
               <button
                 type="button"
@@ -220,6 +431,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <Plus className="w-3.5 h-3.5 stroke-[2.75]" />
               </button>
             )}
+
             {onlineUids.has(profile.uid) && (
               <span
                 aria-label="Online"
@@ -271,13 +483,20 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         </div>
 
-        {/* Display Name, @handle underneath & Bio */}
+        {/* Display Name + Instagram-style Pronouns, @handle underneath & Bio */}
         <div className="space-y-1.5">
-          <div className="flex flex-col items-start gap-1">
-            <h1 className="text-lg sm:text-xl font-semibold tracking-tight text-black dark:text-white leading-tight">
-              {profile.displayName}
-            </h1>
-            <span className="folio-glass-pill inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-mono text-neutral-600 dark:text-neutral-300">
+          <div className="flex flex-col items-start gap-0.5">
+            <div className="flex items-baseline gap-2 flex-wrap">
+              <h1 className="text-lg sm:text-xl font-semibold tracking-tight text-black dark:text-white leading-tight">
+                {profile.displayName}
+              </h1>
+              {profile.pronouns && (
+                <span className="text-xs font-normal text-neutral-500 dark:text-neutral-400">
+                  {profile.pronouns}
+                </span>
+              )}
+            </div>
+            <span className="text-xs sm:text-sm font-normal text-neutral-500 dark:text-neutral-400">
               @{profile.handle}
             </span>
           </div>
@@ -330,26 +549,135 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </button>
         </div>
 
-        {/* Inline Edit Profile Drawer (smooth inside page, no modal) */}
+        {/* Inline Edit Profile Drawer */}
         {editing && (
           <form
             onSubmit={handleSaveProfile}
-            className="pt-4 border-t border-black/8 dark:border-white/10 space-y-3 animate-folio-enter"
+            className="pt-4 border-t border-black/8 dark:border-white/10 space-y-4 animate-folio-enter"
           >
-            <div>
-              <label className="block text-[11px] font-medium uppercase tracking-wider text-neutral-500 dark:text-neutral-400 mb-1">
-                Display name
-              </label>
-              <input
-                type="text"
-                required
-                maxLength={60}
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                className="folio-glass-subtle w-full rounded-2xl px-3.5 py-2 text-sm text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
-              />
+            {/* Profile Photo (DP) Controls */}
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <button
+                type="button"
+                disabled={uploadingDp}
+                onClick={() => dpInputRef.current?.click()}
+                className="flex items-center gap-3 text-left group disabled:opacity-60"
+              >
+                <UserAvatar
+                  uid={profile.uid}
+                  name={displayName || profile.displayName}
+                  avatarColor={avatarColor}
+                  avatarUrl={avatarUrl}
+                  allowEmptyAvatar
+                  className="w-12 h-12 ring-2 ring-black/10 dark:ring-white/15 group-hover:opacity-85 transition-opacity"
+                  textClassName="text-base font-semibold"
+                />
+                <div>
+                  <p className="text-xs font-semibold text-black dark:text-white">
+                    Profile photo
+                  </p>
+                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                    Synced across profile, chats &amp; calls
+                  </p>
+                </div>
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={uploadingDp}
+                  onClick={() => dpInputRef.current?.click()}
+                  className="folio-glass-pill px-3.5 py-1.5 rounded-full text-xs font-medium text-black dark:text-white inline-flex items-center gap-1.5 active:scale-95 transition-transform disabled:opacity-50"
+                >
+                  {uploadingDp ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Camera className="w-3.5 h-3.5" />
+                  )}
+                  <span>{avatarUrl ? 'Change DP' : 'Upload DP'}</span>
+                </button>
+                {avatarUrl && (
+                  <button
+                    type="button"
+                    disabled={uploadingDp}
+                    onClick={() => void handleRemoveDp()}
+                    aria-label="Remove profile photo"
+                    className="folio-glass-pill px-2.5 py-1.5 rounded-full text-xs font-medium text-red-600 dark:text-red-400 inline-flex items-center gap-1 active:scale-95 transition-transform disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Remove</span>
+                  </button>
+                )}
+              </div>
             </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Custom Name */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[11px] font-medium uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                    Name
+                  </label>
+                  <span className="text-[11px] tabular-nums text-neutral-400">
+                    {displayName.length}/{MAX_DISPLAY_NAME_LENGTH}
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  required
+                  maxLength={MAX_DISPLAY_NAME_LENGTH}
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value.slice(0, MAX_DISPLAY_NAME_LENGTH))}
+                  placeholder="Your custom name"
+                  className="folio-glass-subtle w-full rounded-2xl px-3.5 py-2 text-sm text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
+                />
+              </div>
+
+              {/* Editable @username (underscores & dots only, no spaces) */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[11px] font-medium uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                    Username
+                  </label>
+                  <span className="text-[11px] tabular-nums text-neutral-400">
+                    {handleInput.length}/{MAX_HANDLE_LENGTH}
+                  </span>
+                </div>
+                <div className="relative">
+                  <AtSign className="w-3.5 h-3.5 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    required
+                    maxLength={MAX_HANDLE_LENGTH}
+                    value={handleInput}
+                    onChange={(e) => handleHandleTextChange(e.target.value)}
+                    placeholder="alex.reads_1"
+                    className="folio-glass-subtle w-full rounded-2xl pl-8 pr-8 py-2 text-sm text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
+                  />
+                  {checkingHandle && (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-neutral-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                  )}
+                </div>
+                <p className="mt-1 text-[11px] text-neutral-500 dark:text-neutral-400">
+                  {handleInputWarn ? (
+                    <span className="text-amber-600 dark:text-amber-400">{handleInputWarn}</span>
+                  ) : handleError ? (
+                    <span className="text-red-600 dark:text-red-400">{handleError}</span>
+                  ) : handleChanged && handleAvailable === true ? (
+                    <span className="text-emerald-600 dark:text-emerald-400">
+                      @{cleanHandle} is available
+                    </span>
+                  ) : handleChanged && handleAvailable === false ? (
+                    <span className="text-red-600 dark:text-red-400">
+                      @{cleanHandle} is already taken
+                    </span>
+                  ) : (
+                    'Letters, numbers, underscores (_) & dots (.) · no spaces'
+                  )}
+                </p>
+              </div>
+            </div>
+
+            {/* Bio */}
             <div>
               <label className="block text-[11px] font-medium uppercase tracking-wider text-neutral-500 dark:text-neutral-400 mb-1">
                 Bio
@@ -364,6 +692,121 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               />
             </div>
 
+            {/* Instagram-style Pronouns / Tags */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="block text-[11px] font-medium uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                  Pronouns / Tag
+                </label>
+                {pronouns && (
+                  <button
+                    type="button"
+                    onClick={() => setPronouns('')}
+                    className="text-[11px] text-neutral-500 hover:text-black dark:hover:text-white"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {PRONOUN_PRESETS.map((tag) => {
+                  const selected = pronouns.trim().toLowerCase() === tag;
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setPronouns(selected ? '' : tag)}
+                      className={`px-3 py-1 rounded-full text-xs font-medium transition-all active:scale-95 ${
+                        selected
+                          ? 'bg-black text-white dark:bg-white dark:text-black'
+                          : 'folio-glass-pill text-neutral-700 dark:text-neutral-300'
+                      }`}
+                    >
+                      {tag}
+                    </button>
+                  );
+                })}
+                <input
+                  type="text"
+                  maxLength={32}
+                  value={pronouns}
+                  onChange={(e) => setPronouns(e.target.value)}
+                  placeholder="Custom (e.g. ze/zir)"
+                  className="folio-glass-subtle rounded-full px-3 py-1 text-xs text-black dark:text-white w-36 focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
+                />
+              </div>
+            </div>
+
+            {/* Gender Selection */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="block text-[11px] font-medium uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                  Gender
+                </label>
+                {(gender || customGenderMode) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGender('');
+                      setCustomGenderMode(false);
+                    }}
+                    className="text-[11px] text-neutral-500 hover:text-black dark:hover:text-white"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {GENDER_PRESETS.map((opt) => {
+                  const selected = !customGenderMode && gender === opt;
+                  return (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => {
+                        setCustomGenderMode(false);
+                        setGender(selected ? '' : opt);
+                      }}
+                      className={`px-3 py-1 rounded-full text-xs font-medium transition-all active:scale-95 ${
+                        selected
+                          ? 'bg-black text-white dark:bg-white dark:text-black'
+                          : 'folio-glass-pill text-neutral-700 dark:text-neutral-300'
+                      }`}
+                    >
+                      {opt}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomGenderMode(true);
+                    if ((GENDER_PRESETS as readonly string[]).includes(gender)) {
+                      setGender('');
+                    }
+                  }}
+                  className={`px-3 py-1 rounded-full text-xs font-medium transition-all active:scale-95 ${
+                    customGenderMode
+                      ? 'bg-black text-white dark:bg-white dark:text-black'
+                      : 'folio-glass-pill text-neutral-700 dark:text-neutral-300'
+                  }`}
+                >
+                  Custom
+                </button>
+              </div>
+              {customGenderMode && (
+                <input
+                  type="text"
+                  maxLength={32}
+                  value={gender}
+                  onChange={(e) => setGender(e.target.value)}
+                  placeholder="Enter your gender"
+                  className="folio-glass-subtle w-full sm:w-64 rounded-2xl px-3.5 py-1.5 text-xs text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
+                />
+              )}
+            </div>
+
+            {/* Avatar Accent Color + Save Button */}
             <div className="flex items-center justify-between gap-3 flex-wrap pt-1">
               <div className="flex items-center gap-2 flex-wrap">
                 {AVATAR_COLORS.map((color) => (
@@ -384,7 +827,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
               <button
                 type="submit"
-                disabled={saving || !displayName.trim()}
+                disabled={
+                  saving ||
+                  uploadingDp ||
+                  !displayName.trim() ||
+                  Boolean(handleError) ||
+                  (handleChanged && handleAvailable === false)
+                }
                 className="inline-flex items-center gap-1.5 px-5 py-2 rounded-full text-xs font-semibold bg-black text-white dark:bg-white dark:text-black active:scale-95 transition-all disabled:opacity-50"
               >
                 {saving ? (
@@ -548,6 +997,40 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             );
           })}
         </section>
+      )}
+      {showDpChoice && (
+        <ProfileChoicePopup
+          uid={profile.uid}
+          name={profile.displayName}
+          handle={profile.handle}
+          avatarColor={avatarColor}
+          avatarUrl={profile.avatarUrl || ''}
+          allowEmptyAvatar
+          hasStatus={activeStoryUids.has(profile.uid)}
+          onViewDp={() => setViewingDp(true)}
+          onViewStatus={onOpenStory}
+          onClose={() => setShowDpChoice(false)}
+        />
+      )}
+      {viewingDp && (
+        <ProfilePhotoViewerModal
+          uid={profile.uid}
+          name={profile.displayName}
+          handle={profile.handle}
+          avatarColor={avatarColor}
+          avatarUrl={editing ? avatarUrl : profile.avatarUrl || ''}
+          allowEmptyAvatar
+          onClose={() => setViewingDp(false)}
+          onViewStatus={activeStoryUids.has(profile.uid) ? onOpenStory : undefined}
+          onChangePhoto={() => dpInputRef.current?.click()}
+        />
+      )}
+      {cropImageSrc && (
+        <AvatarCropModal
+          imageSrc={cropImageSrc}
+          onCancel={closeCropModal}
+          onConfirm={handleConfirmCroppedDp}
+        />
       )}
     </main>
   );

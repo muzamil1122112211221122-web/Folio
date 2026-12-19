@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { DraggableSegmentedControl } from './DraggableSegmentedControl';
+import { UserAvatar } from './UserAvatar';
 import {
   AtSign,
   Check,
@@ -25,7 +26,7 @@ import {
   unfollowUser,
 } from '../services/social';
 import { useOnlineUsers } from '../services/presence';
-import { useActiveStoryAuthorUids } from '../services/stories';
+import { useActiveStoryAuthorUids, useUnviewedStoryAuthorUids } from '../services/stories';
 import type {
   FollowEdgeItem,
   FriendRequestItem,
@@ -64,6 +65,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
 }) => {
   const onlineUids = useOnlineUsers();
   const activeStoryUids = useActiveStoryAuthorUids(profile?.uid);
+  const unviewedStoryUids = useUnviewedStoryAuthorUids(profile?.uid);
   const [tab, setTab] = useState<PeopleTab>('search');
   const [searchQuery, setSearchQuery] = useState('');
   const [results, setResults] = useState<HandleProfile[]>([]);
@@ -299,14 +301,22 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                         className="relative shrink-0 active:scale-95 transition-transform"
                       >
                         <div
-                          className={`w-11 h-11 rounded-full flex items-center justify-center text-white text-sm font-semibold ${
+                          className={`rounded-full ${
                             activeStoryUids.has(user.uid)
-                              ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                              ? unviewedStoryUids.has(user.uid)
+                                ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                                : 'ring-2 ring-neutral-300 dark:ring-neutral-600 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B] opacity-80'
                               : ''
                           }`}
-                          style={{ backgroundColor: user.avatarColor }}
                         >
-                          {user.displayName.slice(0, 1).toUpperCase()}
+                          <UserAvatar
+                            uid={user.uid}
+                            name={user.displayName}
+                            avatarColor={user.avatarColor}
+                            avatarUrl={user.avatarUrl}
+                            className="w-11 h-11"
+                            textClassName="text-sm font-semibold"
+                          />
                         </div>
                         {onlineUids.has(user.uid) && (
                           <span
@@ -473,14 +483,21 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                           className="relative shrink-0 active:scale-95 transition-transform"
                         >
                           <div
-                            className={`w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-semibold ${
+                            className={`rounded-full ${
                               activeStoryUids.has(req.fromUid)
-                                ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                                ? unviewedStoryUids.has(req.fromUid)
+                                  ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                                  : 'ring-2 ring-neutral-300 dark:ring-neutral-600 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B] opacity-80'
                                 : ''
                             }`}
-                            style={{ backgroundColor: req.fromAvatarColor }}
                           >
-                            {req.fromDisplayName.slice(0, 1).toUpperCase()}
+                            <UserAvatar
+                              uid={req.fromUid}
+                              name={req.fromDisplayName}
+                              avatarColor={req.fromAvatarColor}
+                              className="w-10 h-10"
+                              textClassName="text-sm font-semibold"
+                            />
                           </div>
                           {onlineUids.has(req.fromUid) && (
                             <span
@@ -573,14 +590,21 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                           className="relative shrink-0 active:scale-95 transition-transform"
                         >
                           <div
-                            className={`w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-semibold ${
+                            className={`rounded-full ${
                               activeStoryUids.has(req.toUid)
-                                ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                                ? unviewedStoryUids.has(req.toUid)
+                                  ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                                  : 'ring-2 ring-neutral-300 dark:ring-neutral-600 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B] opacity-80'
                                 : ''
                             }`}
-                            style={{ backgroundColor: req.toAvatarColor }}
                           >
-                            {req.toDisplayName.slice(0, 1).toUpperCase()}
+                            <UserAvatar
+                              uid={req.toUid}
+                              name={req.toDisplayName}
+                              avatarColor={req.toAvatarColor}
+                              className="w-10 h-10"
+                              textClassName="text-sm font-semibold"
+                            />
                           </div>
                           {onlineUids.has(req.toUid) && (
                             <span
@@ -665,14 +689,21 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                       className="relative shrink-0 active:scale-95 transition-transform"
                     >
                       <div
-                        className={`w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-semibold ${
+                        className={`rounded-full ${
                           activeStoryUids.has(edge.followerUid)
-                            ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                            ? unviewedStoryUids.has(edge.followerUid)
+                              ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                              : 'ring-2 ring-neutral-300 dark:ring-neutral-600 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B] opacity-80'
                             : ''
                         }`}
-                        style={{ backgroundColor: edge.followerAvatarColor }}
                       >
-                        {edge.followerDisplayName.slice(0, 1).toUpperCase()}
+                        <UserAvatar
+                          uid={edge.followerUid}
+                          name={edge.followerDisplayName}
+                          avatarColor={edge.followerAvatarColor}
+                          className="w-10 h-10"
+                          textClassName="text-sm font-semibold"
+                        />
                       </div>
                       {onlineUids.has(edge.followerUid) && (
                         <span
@@ -786,14 +817,21 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                       className="relative shrink-0 active:scale-95 transition-transform"
                     >
                       <div
-                        className={`w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-semibold ${
+                        className={`rounded-full ${
                           activeStoryUids.has(edge.followingUid)
-                            ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                            ? unviewedStoryUids.has(edge.followingUid)
+                              ? 'ring-2 ring-yellow-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B]'
+                              : 'ring-2 ring-neutral-300 dark:ring-neutral-600 ring-offset-2 ring-offset-white dark:ring-offset-[#0B0B0B] opacity-80'
                             : ''
                         }`}
-                        style={{ backgroundColor: edge.followingAvatarColor }}
                       >
-                        {edge.followingDisplayName.slice(0, 1).toUpperCase()}
+                        <UserAvatar
+                          uid={edge.followingUid}
+                          name={edge.followingDisplayName}
+                          avatarColor={edge.followingAvatarColor}
+                          className="w-10 h-10"
+                          textClassName="text-sm font-semibold"
+                        />
                       </div>
                       {onlineUids.has(edge.followingUid) && (
                         <span

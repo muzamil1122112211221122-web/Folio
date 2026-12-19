@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
+import { fetchProfileMeta } from './social';
+import {
+  resumeActiveCallRingSound,
+  startIncomingRingtoneSound,
+  startOutgoingRingbackSound,
+  unlockCallAudio,
+} from '../utils/sound';
 import type { HandleProfile, UserProfile } from '../types/social';
 
 export type CallMode = 'audio' | 'video';
@@ -43,54 +50,6 @@ async function sendToUserInbox(
       void supabase.removeChannel(ch);
     }, 500);
   }
-}
-
-function playRingTone(enabled: boolean): () => void {
-  if (!enabled || typeof window === 'undefined') return () => {};
-  const Ctx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!Ctx) return () => {};
-
-  let stopped = false;
-  let timer: number | null = null;
-  let ctx: AudioContext | null = null;
-
-  const chime = () => {
-    if (stopped) return;
-    try {
-      if (!ctx) ctx = new Ctx();
-      if (ctx.state === 'suspended') {
-        void ctx.resume().catch(() => {});
-      }
-      const now = ctx.currentTime;
-      [587.33, 783.99].forEach((freq, i) => {
-        if (!ctx) return;
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(freq, now + i * 0.16);
-        gain.gain.setValueAtTime(0.0001, now + i * 0.16);
-        gain.gain.exponentialRampToValueAtTime(0.055, now + i * 0.16 + 0.03);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.16 + 0.36);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now + i * 0.16);
-        osc.stop(now + i * 0.16 + 0.38);
-      });
-    } catch {
-      // Ignore autoplay errors
-    }
-  };
-
-  chime();
-  timer = window.setInterval(chime, 2200);
-
-  return () => {
-    stopped = true;
-    if (timer !== null) window.clearInterval(timer);
-    if (ctx) void ctx.close().catch(() => {});
-  };
 }
 
 interface AcquiredMediaResult {
@@ -147,12 +106,34 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
   } | null>(null);
   const bufferedIceRef = useRef<RTCIceCandidateInit[]>([]);
   const ringTimeoutRef = useRef<number | null>(null);
+  const soundEnabledRef = useRef(soundEnabled);
+  const ringStopRef = useRef<(() => void) | null>(null);
+  const ringKindRef = useRef<'outgoing' | 'incoming' | null>(null);
 
+  soundEnabledRef.current = soundEnabled;
   callStateRef.current = callState;
   callModeRef.current = callMode;
   remotePeerRef.current = remotePeer;
 
+  const syncRingAudio = useCallback((kind: 'outgoing' | 'incoming' | null) => {
+    const effectiveKind = soundEnabledRef.current ? kind : null;
+    if (effectiveKind === ringKindRef.current && (effectiveKind === null || ringStopRef.current)) {
+      return;
+    }
+    if (ringStopRef.current) {
+      ringStopRef.current();
+      ringStopRef.current = null;
+    }
+    ringKindRef.current = effectiveKind;
+    if (effectiveKind === 'outgoing') {
+      ringStopRef.current = startOutgoingRingbackSound(true);
+    } else if (effectiveKind === 'incoming') {
+      ringStopRef.current = startIncomingRingtoneSound(true);
+    }
+  }, []);
+
   const cleanupMediaAndPc = useCallback(() => {
+    syncRingAudio(null);
     if (ringTimeoutRef.current !== null) {
       window.clearTimeout(ringTimeoutRef.current);
       ringTimeoutRef.current = null;
@@ -187,7 +168,7 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
     bufferedIceRef.current = [];
     pendingOfferRef.current = null;
     callIdRef.current = null;
-  }, []);
+  }, [syncRingAudio]);
 
   const resetToIdle = useCallback(() => {
     cleanupMediaAndPc();
@@ -285,7 +266,7 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
 
       pc.ontrack = (ev) => {
         if (ev.streams && ev.streams[0]) {
-          setRemoteStream(ev.streams[0]);
+          setRemoteStream(new MediaStream(ev.streams[0].getTracks()));
         } else {
           incomingMedia.addTrack(ev.track);
           setRemoteStream(new MediaStream(incomingMedia.getTracks()));
@@ -322,11 +303,28 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
     [resetToIdle]
   );
 
-  // Incoming ringtone when callState === 'incoming'
+  // Outgoing ringback & incoming ringtone while ringing
   useEffect(() => {
-    if (callState !== 'incoming') return;
-    return playRingTone(soundEnabled);
-  }, [callState, soundEnabled]);
+    if (!soundEnabled) {
+      syncRingAudio(null);
+      return;
+    }
+    if (callState === 'outgoing') {
+      syncRingAudio('outgoing');
+      return;
+    }
+    if (callState === 'incoming') {
+      syncRingAudio('incoming');
+      return;
+    }
+    syncRingAudio(null);
+  }, [callState, soundEnabled, syncRingAudio]);
+
+  useEffect(() => {
+    return () => {
+      syncRingAudio(null);
+    };
+  }, [syncRingAudio]);
 
   // Connected duration timer
   useEffect(() => {
@@ -370,6 +368,7 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
         setRemotePeer(p.fromPeer);
         setCallState('incoming');
         setErrorMsg(null);
+        void fetchProfileMeta(p.fromPeer.uid);
       })
       .on('broadcast', { event: 'call_answer' }, async ({ payload }) => {
         const p = payload as { callId?: string; sdp?: RTCSessionDescriptionInit };
@@ -442,6 +441,8 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
   const startCall = useCallback(
     async (peer: HandleProfile, mode: CallMode) => {
       if (!profile || peer.uid === profile.uid || callStateRef.current !== 'idle') return;
+      unlockCallAudio(true);
+      syncRingAudio('outgoing');
       setErrorMsg(null);
       setMediaWarning(null);
       const callId = `call_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -449,10 +450,15 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
       bufferedIceRef.current = [];
       setCallMode(mode);
       setRemotePeer(peer);
+      callStateRef.current = 'outgoing';
       setCallState('outgoing');
+      void fetchProfileMeta(peer.uid);
 
       try {
         const acquired = await acquireMedia(mode);
+        if (callStateRef.current === 'outgoing' && callIdRef.current === callId) {
+          resumeActiveCallRingSound();
+        }
         localStreamRef.current = acquired.stream;
         setLocalStream(acquired.stream);
         setMediaWarning(acquired.warning);
@@ -471,6 +477,8 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
             handle: profile.handle,
             displayName: profile.displayName,
             avatarColor: profile.avatarColor,
+            avatarUrl: profile.avatarUrl || '',
+            pronouns: profile.pronouns || '',
             bio: profile.bio || '',
           },
           sdp: pc.localDescription?.toJSON() || offer,
@@ -490,12 +498,14 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
         resetToIdle();
       }
     },
-    [profile, acquireMedia, createPeerConnection, resetToIdle]
+    [profile, acquireMedia, createPeerConnection, resetToIdle, syncRingAudio]
   );
 
   const acceptCall = useCallback(async () => {
     const pending = pendingOfferRef.current;
     if (!pending) return;
+    unlockCallAudio();
+    syncRingAudio(null);
     setCallState('connecting');
     setErrorMsg(null);
     setMediaWarning(null);
@@ -627,13 +637,14 @@ export function useCallManager(profile: UserProfile | null, soundEnabled: boolea
 
   const toggleCam = useCallback(() => {
     const stream = localStreamRef.current;
-    if (!stream || stream.getVideoTracks().length === 0) {
+    const videoTracks = stream ? stream.getVideoTracks() : [];
+    if (!stream || videoTracks.length === 0 || videoTracks.every((t) => t.readyState === 'ended')) {
       void retryMedia();
       return;
     }
     setCamMuted((prev) => {
       const next = !prev;
-      stream.getVideoTracks().forEach((t) => {
+      videoTracks.forEach((t) => {
         t.enabled = !next;
       });
       return next;

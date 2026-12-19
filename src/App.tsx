@@ -17,11 +17,12 @@ import { UserProfileModal } from './components/UserProfileModal';
 import { AuthModal } from './components/AuthModal';
 import { useCallManager } from './services/calls';
 import { startOnlinePresence, useOnlineUsers } from './services/presence';
-import { subscribeStories, useActiveStoryAuthorUids } from './services/stories';
+import { cacheStoryViewerProfile, subscribeStories, useActiveStoryAuthorUids } from './services/stories';
 import { isMissingSchemaError, logOut, supabase } from './lib/supabase';
 import {
   getUserProfile,
   MissingSchemaError,
+  publishPublicReaderShelf,
   removeSavedArticleRemote,
   saveArticleRemote,
   subscribeChatThreads,
@@ -279,6 +280,7 @@ export default function App() {
   // Supabase Realtime & Query Subscriptions (only when authReady & signed in with profile)
   useEffect(() => {
     if (!authReady || !authUser || !profile) return;
+    cacheStoryViewerProfile(profile);
 
     const unsubSaved = subscribeSavedArticles(authUser.id, setRemoteSaved);
     const unsubChats = subscribeChatThreads(authUser.id, setThreads);
@@ -309,6 +311,20 @@ export default function App() {
   }, [authReady, authUser, profile?.uid]);
 
   const savedArticles = profile && remoteSaved !== null ? remoteSaved : localSaved;
+
+  useEffect(() => {
+    if (!authReady || !authUser || !profile?.uid) return;
+    const timer = window.setTimeout(() => {
+      void publishPublicReaderShelf({
+        uid: profile.uid,
+        read: history,
+        saved: savedArticles,
+        followersCount: followers.length,
+        followingCount: following.length,
+      });
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [authReady, authUser, profile?.uid, history, savedArticles, followers.length, following.length]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -669,7 +685,7 @@ export default function App() {
           route.tab === 'chat' ? 'pb-0' : 'pb-24'
         }`}
       >
-        {!(storyOverlayOpen || (route.tab === 'chat' && inChatThread)) && (
+        {!(storyOverlayOpen || route.tab === 'chat') && (
           <Header
             activeTab={route.tab}
             preferences={preferences}
@@ -731,6 +747,7 @@ export default function App() {
             <ChatDrawer
               profile={profile}
               threads={threads}
+              following={following}
               currentArticle={latestOpenedArticle}
               preattachCurrentArticle={preattachCurrentArticle}
               initialPeer={chatInitialPeer}
@@ -871,6 +888,11 @@ export default function App() {
           following={following}
           incomingRequests={incomingRequests}
           outgoingRequests={outgoingRequests}
+          soundEnabled={preferences.soundEnabled}
+          onOpenArticle={(title, lang) => {
+            setViewedProfileUser(null);
+            openArticle(title, lang || preferences.language);
+          }}
           onClose={() => setViewedProfileUser(null)}
           onStartChat={handleStartChatWithPeer}
           onStartCall={(peer, mode) => {

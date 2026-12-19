@@ -3,7 +3,7 @@ import {
   isMissingSchemaError,
   supabase,
 } from '../lib/supabase';
-import type { SavedArticleItem } from '../types/wiki';
+import type { HistoryArticleItem, SavedArticleItem } from '../types/wiki';
 import type {
   ChatMessage,
   ChatThread,
@@ -13,9 +13,12 @@ import type {
   SharedArticlePayload,
   UserProfile,
 } from '../types/social';
-import { formatMessagePreviewText } from './media';
+import { deleteMessageMediaFromCloud, formatMessagePreviewText } from './media';
 
-export const HANDLE_REGEX = /^[a-z0-9_]{3,24}$/;
+export const MAX_HANDLE_LENGTH = 24;
+export const MAX_DISPLAY_NAME_LENGTH = 16;
+
+export const HANDLE_REGEX = /^[a-z0-9_.]{3,24}$/;
 
 export const AVATAR_COLORS = [
   '#111111',
@@ -49,8 +52,25 @@ export function normalizeHandle(raw: string): string {
   return raw.trim().replace(/^@+/, '').toLowerCase();
 }
 
+export function sanitizeHandleInput(raw: string): string {
+  return raw.replace(/^@+/, '').toLowerCase().replace(/[^a-z0-9_.]/g, '').slice(0, MAX_HANDLE_LENGTH);
+}
+
 export function isValidHandleFormat(raw: string): boolean {
   return HANDLE_REGEX.test(normalizeHandle(raw));
+}
+
+export function validateHandleMessage(raw: string): string | null {
+  const trimmed = raw.trim().replace(/^@+/, '').toLowerCase();
+  if (!trimmed) return 'Handle is required.';
+  if (/\s/.test(trimmed)) return 'Spaces are not allowed in handles.';
+  if (/[^a-z0-9_.]/.test(trimmed)) {
+    return 'Only letters, numbers, underscores (_), and dots (.) are allowed.';
+  }
+  if (trimmed.length < 3 || trimmed.length > MAX_HANDLE_LENGTH) {
+    return `Handle must be 3–${MAX_HANDLE_LENGTH} characters.`;
+  }
+  return null;
 }
 
 export function makeChatId(uid1: string, uid2: string): string {
@@ -93,26 +113,248 @@ function emitLocalSync(topic: string, detail?: Record<string, unknown>) {
   }
 }
 
-function mapProfileRow(row: Record<string, unknown>, email = ''): UserProfile {
+export interface ProfileMetaRecord {
+  uid: string;
+  handle?: string;
+  displayName?: string;
+  bio?: string;
+  avatarColor?: string;
+  avatarUrl?: string;
+  pronouns?: string;
+  gender?: string;
+  updatedAt: number;
+}
+
+const PROFILE_META_STORAGE_PREFIX = 'folio_profile_meta_v1_';
+const PROFILE_META_FOLDER = 'profile-meta';
+const profileMetaMemoryCache = new Map<string, ProfileMetaRecord>();
+const profileMetaPendingFetches = new Map<string, Promise<ProfileMetaRecord | null>>();
+
+function readStoredProfileMeta(uid: string): ProfileMetaRecord | null {
+  if (!uid) return null;
+  const mem = profileMetaMemoryCache.get(uid);
+  if (mem) return mem;
+  try {
+    const raw = localStorage.getItem(`${PROFILE_META_STORAGE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ProfileMetaRecord;
+    if (parsed && typeof parsed === 'object') {
+      profileMetaMemoryCache.set(uid, parsed);
+      return parsed;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function writeStoredProfileMeta(meta: ProfileMetaRecord): void {
+  if (!meta.uid) return;
+  profileMetaMemoryCache.set(meta.uid, meta);
+  try {
+    localStorage.setItem(`${PROFILE_META_STORAGE_PREFIX}${meta.uid}`, JSON.stringify(meta));
+  } catch {
+    // Ignore quota errors
+  }
+  emitLocalSync('folio-profile-meta-sync', { uid: meta.uid });
+}
+
+export function getCachedProfileMeta(uid: string): ProfileMetaRecord | null {
+  return readStoredProfileMeta(uid);
+}
+
+async function persistRemoteProfileMeta(meta: ProfileMetaRecord): Promise<void> {
+  writeStoredProfileMeta(meta);
+  try {
+    const blob = new Blob([JSON.stringify(meta)], { type: 'application/json' });
+    await supabase.storage
+      .from('chat-media')
+      .upload(`${PROFILE_META_FOLDER}/${meta.uid}.json`, blob, {
+        contentType: 'application/json',
+        upsert: true,
+        cacheControl: '0',
+      });
+  } catch {
+    // Fallback gracefully
+  }
+}
+
+export async function fetchProfileMeta(uid: string, force = false): Promise<ProfileMetaRecord | null> {
+  if (!uid) return null;
+  const cached = readStoredProfileMeta(uid);
+  if (!force && cached && Date.now() - (cached.updatedAt || 0) < 45_000) {
+    return cached;
+  }
+  const existingReq = profileMetaPendingFetches.get(uid);
+  if (existingReq) return existingReq;
+
+  const task = (async () => {
+    try {
+      const path = `${PROFILE_META_FOLDER}/${uid}.json`;
+      const { data: urlData } = supabase.storage.from('chat-media').getPublicUrl(path);
+      if (urlData?.publicUrl) {
+        const sep = urlData.publicUrl.includes('?') ? '&' : '?';
+        const res = await fetch(`${urlData.publicUrl}${sep}t=${Date.now()}`, {
+          cache: 'no-store',
+        });
+        if (res.ok) {
+          const parsed = (await res.json()) as ProfileMetaRecord;
+          if (parsed && typeof parsed === 'object') {
+            const normalized: ProfileMetaRecord = {
+              ...parsed,
+              uid,
+              updatedAt: Number(parsed.updatedAt || Date.now()),
+            };
+            writeStoredProfileMeta(normalized);
+            return normalized;
+          }
+        }
+      }
+    } catch {
+      // Fall through to cached
+    } finally {
+      profileMetaPendingFetches.delete(uid);
+    }
+    return cached;
+  })();
+
+  profileMetaPendingFetches.set(uid, task);
+  return task;
+}
+
+export function prefetchProfileMeta(uids: string[]): void {
+  const unique = Array.from(new Set(uids.filter(Boolean))).slice(0, 30);
+  for (const uid of unique) {
+    void fetchProfileMeta(uid);
+  }
+}
+
+export async function uploadProfileAvatar(uid: string, file: File): Promise<string> {
+  if (file.type && !file.type.startsWith('image/')) {
+    throw new Error('Please choose an image file.');
+  }
+
+  const bitmapUrl = URL.createObjectURL(file);
+  let uploadBlob: Blob = file;
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode selected image.'));
+      el.src = bitmapUrl;
+    });
+
+    const maxSize = 512;
+    const scale = Math.min(1, maxSize / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const targetW = Math.max(1, Math.round(img.naturalWidth * scale));
+    const targetH = Math.max(1, Math.round(img.naturalHeight * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+      const jpeg = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.9)
+      );
+      if (jpeg && jpeg.size > 0) {
+        uploadBlob = jpeg;
+      }
+    }
+  } finally {
+    URL.revokeObjectURL(bitmapUrl);
+  }
+
+  const ext = uploadBlob.type.includes('png') ? 'png' : 'jpg';
+  const nonce = Math.random().toString(36).slice(2, 7);
+  const filePath = `avatars/${uid}/${Date.now()}_${nonce}.${ext}`;
+  const { error } = await supabase.storage.from('chat-media').upload(filePath, uploadBlob, {
+    contentType: uploadBlob.type || 'image/jpeg',
+    upsert: true,
+    cacheControl: '3600',
+  });
+  if (error) {
+    throw new Error(error.message || 'Could not upload profile photo.');
+  }
+  const { data } = supabase.storage.from('chat-media').getPublicUrl(filePath);
+  if (!data?.publicUrl) {
+    throw new Error('Could not generate profile photo URL.');
+  }
+  return data.publicUrl;
+}
+
+function isMissingColumnError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as { code?: string; message?: string };
+  const msg = String(e.message || '').toLowerCase();
+  return (
+    e.code === 'PGRST204' ||
+    e.code === '42703' ||
+    msg.includes('column') && (msg.includes('does not exist') || msg.includes('schema cache'))
+  );
+}
+
+function mapProfileRow(
+  row: Record<string, unknown>,
+  email = '',
+  meta?: ProfileMetaRecord | null
+): UserProfile {
+  const uid = String(row.uid);
+  const stored = meta ?? readStoredProfileMeta(uid);
+  const avatarUrl =
+    typeof row.avatar_url === 'string'
+      ? row.avatar_url
+      : stored?.avatarUrl ?? '';
+  const pronouns =
+    typeof row.pronouns === 'string'
+      ? row.pronouns
+      : stored?.pronouns ?? '';
+  const gender =
+    typeof row.gender === 'string'
+      ? row.gender
+      : stored?.gender ?? '';
+
   return {
-    uid: String(row.uid),
+    uid,
     handle: String(row.handle),
     displayName: String(row.display_name),
     email,
     bio: String(row.bio || ''),
     avatarColor: String(row.avatar_color || AVATAR_COLORS[0]),
+    avatarUrl,
+    pronouns,
+    gender,
     createdAt: toMillis(row.created_at),
     updatedAt: toMillis(row.updated_at),
   };
 }
 
-function mapHandleRow(row: Record<string, unknown>): HandleProfile {
+function mapHandleRow(row: Record<string, unknown>, meta?: ProfileMetaRecord | null): HandleProfile {
+  const uid = String(row.uid);
+  const stored = meta ?? readStoredProfileMeta(uid);
+  const avatarUrl =
+    typeof row.avatar_url === 'string'
+      ? row.avatar_url
+      : stored?.avatarUrl ?? '';
+  const pronouns =
+    typeof row.pronouns === 'string'
+      ? row.pronouns
+      : stored?.pronouns ?? '';
+  const gender =
+    typeof row.gender === 'string'
+      ? row.gender
+      : stored?.gender ?? '';
+
   return {
-    uid: String(row.uid),
+    uid,
     handle: String(row.handle),
     displayName: String(row.display_name),
     bio: String(row.bio || ''),
     avatarColor: String(row.avatar_color || AVATAR_COLORS[0]),
+    avatarUrl,
+    pronouns,
+    gender,
     createdAt: toMillis(row.created_at),
   };
 }
@@ -203,7 +445,27 @@ export async function getUserProfile(uid: string, email = ''): Promise<UserProfi
     throw new Error(error.message);
   }
   if (!data) return null;
-  return mapProfileRow(data as Record<string, unknown>, email);
+  const row = data as Record<string, unknown>;
+  const hasExtendedCols =
+    typeof row.avatar_url === 'string' ||
+    typeof row.pronouns === 'string' ||
+    typeof row.gender === 'string';
+  const meta = hasExtendedCols ? readStoredProfileMeta(uid) : await fetchProfileMeta(uid, true);
+  const mapped = mapProfileRow(row, email, meta);
+  if (hasExtendedCols || mapped.avatarUrl || mapped.pronouns || mapped.gender) {
+    writeStoredProfileMeta({
+      uid: mapped.uid,
+      handle: mapped.handle,
+      displayName: mapped.displayName,
+      bio: mapped.bio,
+      avatarColor: mapped.avatarColor,
+      avatarUrl: mapped.avatarUrl,
+      pronouns: mapped.pronouns,
+      gender: mapped.gender,
+      updatedAt: mapped.updatedAt || Date.now(),
+    });
+  }
+  return mapped;
 }
 
 export async function getHandleProfile(rawHandle: string): Promise<HandleProfile | null> {
@@ -221,7 +483,10 @@ export async function getHandleProfile(rawHandle: string): Promise<HandleProfile
     throw new Error(error.message);
   }
   if (!data) return null;
-  return mapHandleRow(data as Record<string, unknown>);
+  const row = data as Record<string, unknown>;
+  const uid = String(row.uid);
+  const meta = await fetchProfileMeta(uid).catch(() => readStoredProfileMeta(uid));
+  return mapHandleRow(row, meta);
 }
 
 export async function searchHandlesByPrefix(rawQuery: string): Promise<HandleProfile[]> {
@@ -239,7 +504,25 @@ export async function searchHandlesByPrefix(rawQuery: string): Promise<HandlePro
     throwIfMissingSchema(error);
     throw new Error(error.message);
   }
-  return (data || []).map((row) => mapHandleRow(row as Record<string, unknown>));
+  const rows = (data || []) as Record<string, unknown>[];
+  prefetchProfileMeta(rows.map((r) => String(r.uid || '')));
+  return rows.map((row) => mapHandleRow(row));
+}
+
+async function saveHandleLoginAlias(handle: string, targetEmail: string): Promise<void> {
+  if (!handle || !targetEmail) return;
+  try {
+    const blob = new Blob([JSON.stringify({ target: targetEmail })], {
+      type: 'application/json',
+    });
+    await supabase.storage.from('chat-media').upload(`handle-login/${handle}.json`, blob, {
+      contentType: 'application/json',
+      upsert: true,
+      cacheControl: '0',
+    });
+  } catch {
+    // Graceful fallback if storage unavailable
+  }
 }
 
 export async function createHandleAccount(params: {
@@ -249,79 +532,270 @@ export async function createHandleAccount(params: {
   displayName: string;
   bio: string;
   avatarColor: string;
+  avatarUrl?: string;
+  pronouns?: string;
+  gender?: string;
 }): Promise<UserProfile> {
   const handle = normalizeHandle(params.handle);
   if (!HANDLE_REGEX.test(handle)) {
     throw new Error(
-      'Handle must be 3–24 characters using only lowercase letters, numbers, or underscores.'
+      'Username must be 3–24 characters using only lowercase letters, numbers, underscores (_), or dots (.).'
     );
   }
-  const displayName = params.displayName.trim().slice(0, 60);
-  if (!displayName) {
+  const trimmedDisplayName = params.displayName.trim();
+  if (!trimmedDisplayName) {
     throw new Error('Display name is required.');
   }
+  if (trimmedDisplayName.length > MAX_DISPLAY_NAME_LENGTH) {
+    throw new Error(`Display name must be ${MAX_DISPLAY_NAME_LENGTH} characters or fewer.`);
+  }
+  const displayName = trimmedDisplayName;
   const bio = params.bio.trim().slice(0, 160);
   const avatarColor = params.avatarColor.slice(0, 24) || AVATAR_COLORS[0];
+  const avatarUrl = (params.avatarUrl || '').trim().slice(0, 600);
+  const pronouns = (params.pronouns || '').trim().slice(0, 40);
+  const gender = (params.gender || '').trim().slice(0, 40);
 
   const existing = await getHandleProfile(handle);
   if (existing && existing.uid !== params.uid) {
-    throw new Error(`@${handle} is already taken. Try another handle.`);
+    throw new Error(`@${handle} is already taken. Try another username.`);
   }
 
   const nowIso = new Date().toISOString();
-  const { data, error } = await supabase
+  const fullPayload = {
+    uid: params.uid,
+    handle,
+    display_name: displayName,
+    bio,
+    avatar_color: avatarColor,
+    avatar_url: avatarUrl,
+    pronouns,
+    gender,
+    updated_at: nowIso,
+  };
+
+  let { data, error } = await supabase
     .from('profiles')
-    .upsert(
-      {
-        uid: params.uid,
-        handle,
-        display_name: displayName,
-        bio,
-        avatar_color: avatarColor,
-        updated_at: nowIso,
-      },
-      { onConflict: 'uid' }
-    )
+    .upsert(fullPayload, { onConflict: 'uid' })
     .select('*')
     .single();
+
+  if (error && isMissingColumnError(error)) {
+    const coreRes = await supabase
+      .from('profiles')
+      .upsert(
+        {
+          uid: params.uid,
+          handle,
+          display_name: displayName,
+          bio,
+          avatar_color: avatarColor,
+          updated_at: nowIso,
+        },
+        { onConflict: 'uid' }
+      )
+      .select('*')
+      .single();
+    data = coreRes.data;
+    error = coreRes.error;
+  }
 
   if (error) {
     throwIfMissingSchema(error);
     if (error.code === '23505') {
-      throw new Error(`@${handle} is already taken. Try another handle.`);
+      throw new Error(`@${handle} is already taken. Try another username.`);
+    }
+    if (error.code === '23514') {
+      throw new Error(
+        'Database constraint update needed before dots (.) can be used in usernames — run the SQL migration or use underscores (_).'
+      );
     }
     throw new Error(error.message);
   }
 
-  return mapProfileRow(data as Record<string, unknown>, params.email);
+  const metaRecord: ProfileMetaRecord = {
+    uid: params.uid,
+    handle,
+    displayName,
+    bio,
+    avatarColor,
+    avatarUrl,
+    pronouns,
+    gender,
+    updatedAt: Date.now(),
+  };
+  await persistRemoteProfileMeta(metaRecord);
+  if (params.email) {
+    await saveHandleLoginAlias(handle, params.email);
+  }
+
+  return mapProfileRow(data as Record<string, unknown>, params.email, metaRecord);
 }
 
 export async function updateAccountProfile(params: {
   uid: string;
   handle: string;
+  previousHandle?: string;
   displayName: string;
   bio: string;
   avatarColor: string;
-}): Promise<void> {
-  const displayName = params.displayName.trim().slice(0, 60);
+  avatarUrl?: string;
+  pronouns?: string;
+  gender?: string;
+  email?: string;
+  createdAt?: number;
+}): Promise<UserProfile> {
+  const handleErr = validateHandleMessage(params.handle);
+  if (handleErr) {
+    throw new Error(handleErr);
+  }
+  const cleanHandle = normalizeHandle(params.handle);
+  const displayName = params.displayName.trim().slice(0, MAX_DISPLAY_NAME_LENGTH);
   if (!displayName) throw new Error('Display name is required.');
   const bio = params.bio.trim().slice(0, 160);
   const avatarColor = params.avatarColor.slice(0, 24) || AVATAR_COLORS[0];
+  const avatarUrl = (params.avatarUrl ?? '').trim().slice(0, 600);
+  const pronouns = (params.pronouns ?? '').trim().slice(0, 40);
+  const gender = (params.gender ?? '').trim().slice(0, 40);
 
-  const { error } = await supabase
+  const handleChanged =
+    params.previousHandle !== undefined &&
+    normalizeHandle(params.previousHandle) !== cleanHandle;
+
+  if (handleChanged || !params.previousHandle) {
+    const existing = await getHandleProfile(cleanHandle);
+    if (existing && existing.uid !== params.uid) {
+      throw new Error(`@${cleanHandle} is already taken. Try another username.`);
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  let { data, error } = await supabase
     .from('profiles')
     .update({
+      handle: cleanHandle,
       display_name: displayName,
       bio,
       avatar_color: avatarColor,
-      updated_at: new Date().toISOString(),
+      avatar_url: avatarUrl,
+      pronouns,
+      gender,
+      updated_at: nowIso,
     })
-    .eq('uid', params.uid);
+    .eq('uid', params.uid)
+    .select('*')
+    .single();
+
+  if (error && isMissingColumnError(error)) {
+    const coreRes = await supabase
+      .from('profiles')
+      .update({
+        handle: cleanHandle,
+        display_name: displayName,
+        bio,
+        avatar_color: avatarColor,
+        updated_at: nowIso,
+      })
+      .eq('uid', params.uid)
+      .select('*')
+      .single();
+    data = coreRes.data;
+    error = coreRes.error;
+  }
 
   if (error) {
     throwIfMissingSchema(error);
+    if (error.code === '23505') {
+      throw new Error(`@${cleanHandle} is already taken. Try another username.`);
+    }
+    if (error.code === '23514') {
+      throw new Error(
+        'Database update needed before dots (.) can be saved in @usernames — run the SQL update or use underscores (_).'
+      );
+    }
     throw new Error(error.message);
   }
+
+  const metaRecord: ProfileMetaRecord = {
+    uid: params.uid,
+    handle: cleanHandle,
+    displayName,
+    bio,
+    avatarColor,
+    avatarUrl,
+    pronouns,
+    gender,
+    updatedAt: Date.now(),
+  };
+  await persistRemoteProfileMeta(metaRecord);
+
+  // Ensure auth user_metadata stays in sync and handle-login alias points to real login email
+  try {
+    const { data: userRes } = await supabase.auth.getUser();
+    const authUser = userRes?.user;
+    const authMeta = (authUser?.user_metadata || {}) as Record<string, string | undefined>;
+    const loginEmail = authMeta.login_email || authUser?.email || params.email || '';
+    if (loginEmail) {
+      await saveHandleLoginAlias(cleanHandle, loginEmail);
+    }
+    if (authUser) {
+      await supabase.auth.updateUser({
+        data: {
+          handle: cleanHandle,
+          display_name: displayName,
+          bio,
+          avatar_color: avatarColor,
+          avatar_url: avatarUrl,
+          pronouns,
+          gender,
+          ...(loginEmail ? { login_email: loginEmail } : {}),
+        },
+      });
+    }
+  } catch {
+    // Non-fatal auth metadata sync
+  }
+
+  // Propagate handle / name / color updates to existing chats
+  try {
+    await supabase
+      .from('chats')
+      .update({
+        handle_a: cleanHandle,
+        display_name_a: displayName,
+        avatar_color_a: avatarColor,
+      })
+      .eq('uid_a', params.uid);
+
+    await supabase
+      .from('chats')
+      .update({
+        handle_b: cleanHandle,
+        display_name_b: displayName,
+        avatar_color_b: avatarColor,
+      })
+      .eq('uid_b', params.uid);
+
+    emitLocalSync('folio-chat-sync');
+  } catch {
+    // Non-fatal chat metadata propagation
+  }
+
+  return data
+    ? mapProfileRow(data as Record<string, unknown>, params.email || '', metaRecord)
+    : {
+        uid: params.uid,
+        handle: cleanHandle,
+        displayName,
+        email: params.email || '',
+        bio,
+        avatarColor,
+        avatarUrl,
+        pronouns,
+        gender,
+        createdAt: params.createdAt || Date.now(),
+        updatedAt: Date.now(),
+      };
 }
 
 // --- Saved Articles ---
@@ -984,6 +1458,7 @@ export async function toggleMessageReaction(params: {
 
 const DELETED_EVERYONE_PREFIX = 'folio_deleted_everyone_v1_';
 const DELETED_ME_PREFIX = 'folio_deleted_me_v1_';
+const CHAT_DELETES_FOLDER = 'chat-deletes';
 const activeDeleteChannels = new Map<string, ReturnType<typeof supabase.channel>>();
 
 function readIdList(key: string): string[] {
@@ -1000,13 +1475,64 @@ function readIdList(key: string): string[] {
 function addIdToList(key: string, id: string): string[] {
   const existing = readIdList(key);
   if (existing.includes(id)) return existing;
-  const next = [...existing, id].slice(-200);
+  const next = [...existing, id].slice(-500);
   try {
     localStorage.setItem(key, JSON.stringify(next));
   } catch {
     // Ignore storage quota errors
   }
   return next;
+}
+
+function mergeIdsIntoList(key: string, ids: string[]): void {
+  if (ids.length === 0) return;
+  const existing = readIdList(key);
+  const merged = Array.from(new Set([...existing, ...ids])).slice(-500);
+  if (merged.length === existing.length) return;
+  try {
+    localStorage.setItem(key, JSON.stringify(merged));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function decodeTombstoneFileName(name: string): string {
+  const stripped = name.replace(/\.json$/i, '');
+  try {
+    return decodeURIComponent(stripped);
+  } catch {
+    return stripped;
+  }
+}
+
+async function listRemoteDeletionFolder(folderPath: string): Promise<string[]> {
+  try {
+    const { data, error } = await supabase.storage.from('chat-media').list(folderPath, {
+      limit: 500,
+    });
+    if (error || !data) return [];
+    return data
+      .filter((f) => Boolean(f.name) && f.name.endsWith('.json'))
+      .map((f) => decodeTombstoneFileName(f.name))
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+async function uploadDeletionTombstone(folderPath: string, messageId: string): Promise<void> {
+  try {
+    const safeName = `${encodeURIComponent(messageId)}.json`;
+    const blob = new Blob([JSON.stringify({ id: messageId, deletedAt: Date.now() })], {
+      type: 'application/json',
+    });
+    await supabase.storage.from('chat-media').upload(`${folderPath}/${safeName}`, blob, {
+      contentType: 'application/json',
+      upsert: true,
+    });
+  } catch {
+    // Fallback gracefully
+  }
 }
 
 export function subscribeDeletedMessageIds(
@@ -1026,6 +1552,50 @@ export function subscribeDeletedMessageIds(
 
   emitMerged();
 
+  const loadRemoteDeletions = async () => {
+    try {
+      const [remoteEveryone, remoteMe, dbRes] = await Promise.all([
+        listRemoteDeletionFolder(`${CHAT_DELETES_FOLDER}/${chatId}/everyone`),
+        listRemoteDeletionFolder(`${CHAT_DELETES_FOLDER}/${chatId}/me_${myUid}`),
+        supabase
+          .from('message_deletions')
+          .select('message_id, uid, scope')
+          .eq('chat_id', chatId)
+          .limit(500),
+      ]);
+
+      if (!active) return;
+
+      mergeIdsIntoList(everyoneKey, remoteEveryone);
+      mergeIdsIntoList(meKey, remoteMe);
+
+      if (!dbRes.error && Array.isArray(dbRes.data)) {
+        const dbEveryone: string[] = [];
+        const dbMe: string[] = [];
+        for (const row of dbRes.data) {
+          const r = row as Record<string, unknown>;
+          const mId = String(r.message_id || '');
+          const scope = String(r.scope || '');
+          const rowUid = String(r.uid || '');
+          if (!mId) continue;
+          if (scope === 'everyone') {
+            dbEveryone.push(mId);
+          } else if (scope === 'me' && rowUid === myUid) {
+            dbMe.push(mId);
+          }
+        }
+        mergeIdsIntoList(everyoneKey, dbEveryone);
+        mergeIdsIntoList(meKey, dbMe);
+      }
+
+      emitMerged();
+    } catch {
+      // Keep local cache
+    }
+  };
+
+  void loadRemoteDeletions();
+
   const onSync = (e: Event) => {
     const detail = (e as CustomEvent<{ chatId?: string }>).detail;
     if (!detail?.chatId || detail.chatId === chatId) {
@@ -1043,6 +1613,11 @@ export function subscribeDeletedMessageIds(
       addIdToList(everyoneKey, mId);
       emitMerged();
     })
+    .on(
+      'postgres_changes',
+      { event: 'INSERT', schema: 'public', table: 'message_deletions', filter: `chat_id=eq.${chatId}` },
+      () => void loadRemoteDeletions()
+    )
     .subscribe();
 
   activeDeleteChannels.set(chatId, channel);
@@ -1057,23 +1632,39 @@ export function subscribeDeletedMessageIds(
   };
 }
 
-export function deleteMessageForMe(params: {
+export async function deleteMessageForMe(params: {
   chatId: string;
   messageId: string;
   myUid: string;
-}): void {
+}): Promise<void> {
   const { chatId, messageId, myUid } = params;
   addIdToList(`${DELETED_ME_PREFIX}${myUid}_${chatId}`, messageId);
   emitLocalSync('folio-deleted-sync', { chatId });
+
+  await Promise.allSettled([
+    uploadDeletionTombstone(`${CHAT_DELETES_FOLDER}/${chatId}/me_${myUid}`, messageId),
+    supabase.from('message_deletions').upsert(
+      {
+        chat_id: chatId,
+        message_id: messageId,
+        uid: myUid,
+        scope: 'me',
+      },
+      { onConflict: 'chat_id,message_id,uid,scope' }
+    ),
+  ]);
 }
 
 export async function deleteMessageForEveryone(params: {
   chatId: string;
   messageId: string;
   myUid: string;
+  messageText?: string;
 }): Promise<void> {
   const { chatId, messageId, myUid } = params;
-  addIdToList(`${DELETED_EVERYONE_PREFIX}${chatId}`, messageId);
+  let resolvedText = params.messageText || '';
+  const everyoneKey = `${DELETED_EVERYONE_PREFIX}${chatId}`;
+  addIdToList(everyoneKey, messageId);
   emitLocalSync('folio-deleted-sync', { chatId });
 
   const channel = activeDeleteChannels.get(chatId);
@@ -1085,41 +1676,69 @@ export async function deleteMessageForEveryone(params: {
     });
   }
 
+  await Promise.allSettled([
+    uploadDeletionTombstone(`${CHAT_DELETES_FOLDER}/${chatId}/everyone`, messageId),
+    supabase.from('message_deletions').upsert(
+      {
+        chat_id: chatId,
+        message_id: messageId,
+        uid: myUid,
+        scope: 'everyone',
+      },
+      { onConflict: 'chat_id,message_id,uid,scope' }
+    ),
+  ]);
+
   try {
-    const { error } = await supabase
+    if (!resolvedText) {
+      const { data: existingRow } = await supabase
+        .from('messages')
+        .select('text')
+        .eq('id', messageId)
+        .eq('sender_uid', myUid)
+        .maybeSingle();
+      if (existingRow?.text) {
+        resolvedText = String(existingRow.text);
+      }
+    }
+
+    if (resolvedText) {
+      await deleteMessageMediaFromCloud(chatId, resolvedText);
+    }
+
+    await supabase
       .from('messages')
       .delete()
       .eq('id', messageId)
       .eq('sender_uid', myUid);
 
-    if (!error) {
-      const { data: latest } = await supabase
-        .from('messages')
-        .select('kind, text, article_title, created_at')
-        .eq('chat_id', chatId)
-        .order('created_at', { ascending: false })
-        .limit(1);
+    const hiddenSet = new Set(readIdList(everyoneKey));
+    const { data: recent } = await supabase
+      .from('messages')
+      .select('id, kind, text, article_title, created_at')
+      .eq('chat_id', chatId)
+      .order('created_at', { ascending: false })
+      .limit(12);
 
-      const top = latest && latest[0];
-      const preview = top
-        ? formatMessagePreviewText(
-            String(top.text || ''),
-            top.kind === 'article' ? String(top.article_title || '') : undefined
-          )
-        : 'Message unsent';
+    const top = (recent || []).find((m) => !hiddenSet.has(String(m.id || '')));
+    const preview = top
+      ? formatMessagePreviewText(
+          String(top.text || ''),
+          top.kind === 'article' ? String(top.article_title || '') : undefined
+        )
+      : 'Message unsent';
 
-      await supabase
-        .from('chats')
-        .update({
-          last_message_text: preview.slice(0, 500),
-          last_message_kind: top?.kind === 'article' ? 'article' : 'text',
-        })
-        .eq('chat_id', chatId);
+    await supabase
+      .from('chats')
+      .update({
+        last_message_text: preview.slice(0, 500),
+        last_message_kind: top?.kind === 'article' ? 'article' : 'text',
+      })
+      .eq('chat_id', chatId);
 
-      emitLocalSync('folio-chat-sync', { chatId });
-    }
+    emitLocalSync('folio-chat-sync', { chatId });
   } catch {
-    // Graceful fallback if delete RLS policy is not yet enabled remotely
+    // Graceful fallback while tombstone keeps message hidden across devices/logins
   }
 }
 
@@ -1249,4 +1868,196 @@ export async function sendChatMessage(params: {
 
   emitLocalSync('folio-chat-sync', { chatId });
   return chatId;
+}
+
+// --- Public Reader Shelf Snapshot (Read / Saved Articles & Stats for Viewing Other Profiles) ---
+
+export interface PublicReaderShelf {
+  uid: string;
+  read: HistoryArticleItem[];
+  saved: SavedArticleItem[];
+  followersCount: number;
+  followingCount: number;
+  updatedAt: number;
+}
+
+const READER_SHELF_CACHE_PREFIX = 'folio_reader_shelf_v1_';
+const READER_PROFILES_FOLDER = 'reader-profiles';
+let lastPublishedShelfSig = '';
+
+export async function publishPublicReaderShelf(params: {
+  uid: string;
+  read: HistoryArticleItem[];
+  saved: SavedArticleItem[];
+  followersCount: number;
+  followingCount: number;
+}): Promise<void> {
+  if (!params.uid) return;
+  const trimmedRead = params.read.slice(0, 36).map((item) => ({
+    title: item.title.slice(0, 200),
+    language: (item.language || 'en').slice(0, 12),
+    description: item.description ? item.description.slice(0, 240) : undefined,
+    thumbnail: item.thumbnail ? item.thumbnail.slice(0, 500) : undefined,
+    visitedAt: item.visitedAt || Date.now(),
+  }));
+  const trimmedSaved = params.saved.slice(0, 36).map((item) => ({
+    title: item.title.slice(0, 200),
+    language: (item.language || 'en').slice(0, 12),
+    description: item.description ? item.description.slice(0, 240) : undefined,
+    thumbnail: item.thumbnail ? item.thumbnail.slice(0, 500) : undefined,
+    savedAt: item.savedAt || Date.now(),
+  }));
+
+  const payload: PublicReaderShelf = {
+    uid: params.uid,
+    read: trimmedRead,
+    saved: trimmedSaved,
+    followersCount: Math.max(0, params.followersCount),
+    followingCount: Math.max(0, params.followingCount),
+    updatedAt: Date.now(),
+  };
+
+  try {
+    localStorage.setItem(`${READER_SHELF_CACHE_PREFIX}${params.uid}`, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
+
+  const sig = `${params.uid}|${trimmedRead.length}:${trimmedRead[0]?.title || ''}|${trimmedSaved.length}:${trimmedSaved[0]?.title || ''}|${payload.followersCount}:${payload.followingCount}`;
+  if (sig === lastPublishedShelfSig) return;
+  lastPublishedShelfSig = sig;
+
+  try {
+    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+    await supabase.storage
+      .from('chat-media')
+      .upload(`${READER_PROFILES_FOLDER}/${params.uid}/${Date.now()}.json`, blob, {
+        contentType: 'application/json',
+        upsert: false,
+      });
+  } catch {
+    // Graceful fallback if storage bucket unavailable
+  }
+}
+
+export function readCachedPublicReaderShelf(uid: string): PublicReaderShelf | null {
+  if (!uid) return null;
+  try {
+    const raw = localStorage.getItem(`${READER_SHELF_CACHE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PublicReaderShelf>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      uid,
+      read: Array.isArray(parsed.read) ? parsed.read : [],
+      saved: Array.isArray(parsed.saved) ? parsed.saved : [],
+      followersCount: Number(parsed.followersCount || 0),
+      followingCount: Number(parsed.followingCount || 0),
+      updatedAt: Number(parsed.updatedAt || 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchPublicReaderShelf(
+  targetUid: string,
+  myUid?: string
+): Promise<PublicReaderShelf> {
+  const cached = readCachedPublicReaderShelf(targetUid);
+  let remoteShelf: PublicReaderShelf | null = null;
+
+  try {
+    const { data: files, error } = await supabase.storage
+      .from('chat-media')
+      .list(`${READER_PROFILES_FOLDER}/${targetUid}`, {
+        limit: 1,
+        sortBy: { column: 'created_at', order: 'desc' },
+      });
+
+    const latestFile = !error && files && files.length > 0 ? files[0] : null;
+    if (latestFile?.name) {
+      const path = `${READER_PROFILES_FOLDER}/${targetUid}/${latestFile.name}`;
+      const { data: urlData } = supabase.storage.from('chat-media').getPublicUrl(path);
+      if (urlData?.publicUrl) {
+        const sep = urlData.publicUrl.includes('?') ? '&' : '?';
+        const res = await fetch(`${urlData.publicUrl}${sep}t=${Date.now()}`, {
+          cache: 'no-store',
+        });
+        if (res.ok) {
+          remoteShelf = (await res.json()) as PublicReaderShelf;
+        }
+      }
+      if (!remoteShelf) {
+        const { data: blob, error: dlErr } = await supabase.storage
+          .from('chat-media')
+          .download(path);
+        if (!dlErr && blob) {
+          remoteShelf = JSON.parse(await blob.text()) as PublicReaderShelf;
+        }
+      }
+    }
+  } catch {
+    // Fallback to cached & shared chat articles
+  }
+
+  const base: PublicReaderShelf = remoteShelf ||
+    cached || {
+      uid: targetUid,
+      read: [],
+      saved: [],
+      followersCount: 0,
+      followingCount: 0,
+      updatedAt: 0,
+    };
+
+  // Merge any Wikipedia articles this user shared in 1:1 chat with viewer
+  const mergedRead = [...(Array.isArray(base.read) ? base.read : [])];
+  if (myUid && myUid !== targetUid) {
+    try {
+      const chatId = makeChatId(myUid, targetUid);
+      const { data: sharedMsgs } = await supabase
+        .from('messages')
+        .select('article_title, article_lang, article_description, article_thumbnail, created_at')
+        .eq('chat_id', chatId)
+        .eq('sender_uid', targetUid)
+        .eq('kind', 'article')
+        .order('created_at', { ascending: false })
+        .limit(24);
+
+      for (const row of sharedMsgs || []) {
+        const title = String(row.article_title || '').trim();
+        const language = String(row.article_lang || 'en').trim() || 'en';
+        if (!title) continue;
+        if (!mergedRead.some((r) => r.title === title && r.language === language)) {
+          mergedRead.push({
+            title,
+            language,
+            description: row.article_description ? String(row.article_description) : undefined,
+            thumbnail: row.article_thumbnail ? String(row.article_thumbnail) : undefined,
+            visitedAt: toMillis(row.created_at),
+          });
+        }
+      }
+    } catch {
+      // Ignore chat fetch errors
+    }
+  }
+
+  const result: PublicReaderShelf = {
+    uid: targetUid,
+    read: mergedRead,
+    saved: Array.isArray(base.saved) ? base.saved : [],
+    followersCount: Math.max(0, Number(base.followersCount || 0)),
+    followingCount: Math.max(0, Number(base.followingCount || 0)),
+    updatedAt: Number(base.updatedAt || Date.now()),
+  };
+
+  try {
+    localStorage.setItem(`${READER_SHELF_CACHE_PREFIX}${targetUid}`, JSON.stringify(result));
+  } catch {
+    // Ignore quota errors
+  }
+
+  return result;
 }

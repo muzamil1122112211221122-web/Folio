@@ -1,10 +1,11 @@
 import React from 'react';
-import { Home, Search, Send, Share2, User } from 'lucide-react';
+import { Home, Library, Search, Send, User } from 'lucide-react';
 import { useDraggablePill } from '../hooks/useDraggablePill';
 import { useScrollCompact } from '../hooks/useScrollCompact';
 import { useActiveStoryAuthorUids } from '../services/stories';
 import type { ActiveTab } from './Header';
 import type { UserProfile } from '../types/social';
+import { UserAvatar } from './UserAvatar';
 
 interface BottomDockProps {
   activeTab: ActiveTab;
@@ -12,24 +13,17 @@ interface BottomDockProps {
   accountOpen?: boolean;
   unreadCount: number;
   requestCount: number;
-  hasActiveArticle: boolean;
+  hasActiveArticle?: boolean;
   hidden?: boolean;
   profile: UserProfile | null;
   onNavigate: (tab: 'discover' | 'on-this-day' | 'saved' | 'people' | 'chat' | 'profile') => void;
   onToggleChat: () => void;
-  onShareArticleToChat: () => void;
+  onShareArticleToChat?: () => void;
   onOpenAccount: () => void;
 }
 
-type DockSlot = 'discover' | 'share' | 'chat' | 'people' | 'account';
-const BASE_DOCK_KEYS: readonly DockSlot[] = ['discover', 'chat', 'people', 'account'];
-const ARTICLE_DOCK_KEYS: readonly DockSlot[] = [
-  'discover',
-  'chat',
-  'share',
-  'people',
-  'account',
-];
+type DockSlot = 'discover' | 'saved' | 'chat' | 'people' | 'account';
+const DOCK_KEYS: readonly DockSlot[] = ['discover', 'saved', 'chat', 'people', 'account'];
 
 export const BottomDock: React.FC<BottomDockProps> = ({
   activeTab,
@@ -37,24 +31,22 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   accountOpen = false,
   unreadCount,
   requestCount,
-  hasActiveArticle,
   hidden = false,
   profile,
   onNavigate,
   onToggleChat,
-  onShareArticleToChat,
   onOpenAccount,
 }) => {
   const scrollCompact = useScrollCompact();
   const activeStoryUids = useActiveStoryAuthorUids(profile?.uid);
-
-  const dockKeys = hasActiveArticle ? ARTICLE_DOCK_KEYS : BASE_DOCK_KEYS;
 
   const activeSlot: DockSlot | null =
     accountOpen || activeTab === 'profile'
       ? 'account'
       : chatOpen
       ? 'chat'
+      : activeTab === 'saved'
+      ? 'saved'
       : activeTab === 'discover'
       ? 'discover'
       : activeTab === 'people'
@@ -64,8 +56,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   const handleSelectSlot = (slot: DockSlot) => {
     if (slot === 'chat') {
       if (!chatOpen) onToggleChat();
-    } else if (slot === 'share') {
-      onShareArticleToChat();
     } else if (slot === 'account') {
       onOpenAccount();
     } else {
@@ -82,10 +72,10 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     trackHandlers,
     trackStyle,
   } = useDraggablePill<DockSlot>({
-    keys: dockKeys,
+    keys: DOCK_KEYS,
     activeKey: activeSlot,
     onSelect: handleSelectSlot,
-    deps: [unreadCount, requestCount, hasActiveArticle, chatOpen, accountOpen, activeTab, Boolean(profile)],
+    deps: [unreadCount, requestCount, chatOpen, accountOpen, activeTab, Boolean(profile)],
   });
 
   const barTransform = isDragging
@@ -114,7 +104,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           aria-label="Bottom dock"
           className="folio-glass relative rounded-full flex items-center shadow-xl px-2 py-1.5"
         >
-          {/* Unified Draggable Liquid Pill Track: Home · Chat · [Send article] · Search | Profile */}
+          {/* Unified Draggable Liquid Pill Track: Home · Library · Chat · Search · Profile */}
           <div
             ref={trackRef}
             style={trackStyle}
@@ -144,7 +134,26 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               <Home className="w-[18px] h-[18px]" strokeWidth={2.1} />
             </button>
 
-            {/* 2. Message / Chat Button */}
+            {/* 2. Library / Saved Books */}
+            <button
+              ref={setItemRef('saved')}
+              type="button"
+              onClick={() => onNavigate('saved')}
+              aria-label="Library and saved books"
+              title="Library"
+              className={`relative z-10 h-10 px-3 gap-1.5 rounded-full flex items-center justify-center transition-colors duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 ${
+                visualKey === 'saved'
+                  ? 'text-white dark:text-black'
+                  : 'text-neutral-700 dark:text-neutral-200 hover:bg-black/5 dark:hover:bg-white/10'
+              }`}
+            >
+              <Library className="w-[18px] h-[18px] shrink-0" strokeWidth={2.1} />
+              <span className="hidden sm:inline-block whitespace-nowrap text-xs font-medium">
+                Library
+              </span>
+            </button>
+
+            {/* 3. Message / Chat Button */}
             <button
               ref={setItemRef('chat')}
               type="button"
@@ -171,28 +180,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               </span>
             </button>
 
-            {/* Quick Send Current Article when reading */}
-            {hasActiveArticle && (
-              <button
-                ref={setItemRef('share')}
-                type="button"
-                onClick={onShareArticleToChat}
-                aria-label="Send current article in chat"
-                title="Send this article to a friend"
-                className={`relative z-10 h-10 px-3 gap-1.5 rounded-full flex items-center text-xs font-medium transition-colors duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 ${
-                  visualKey === 'share'
-                    ? 'text-white dark:text-black'
-                    : 'text-neutral-800 dark:text-neutral-100 hover:bg-black/5 dark:hover:bg-white/10'
-                }`}
-              >
-                <Share2 className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden min-[400px]:inline-block whitespace-nowrap">
-                  Send article
-                </span>
-              </button>
-            )}
-
-            {/* 3. Search Accounts */}
+            {/* 4. Search Accounts */}
             <button
               ref={setItemRef('people')}
               type="button"
@@ -213,13 +201,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               )}
             </button>
 
-            {/* Divider between Search & Profile */}
-            <span
-              className="h-4 w-px bg-black/15 dark:bg-white/20 mx-0.5 shrink-0"
-              aria-hidden="true"
-            />
-
-            {/* 4. @handle Account / Profile Button */}
+            {/* 5. @handle Account / Profile Button */}
             <button
               ref={setItemRef('account')}
               type="button"
@@ -234,16 +216,23 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             >
               {profile ? (
                 <>
-                  <span
-                    className={`w-7 h-7 rounded-full flex items-center justify-center text-white text-xs font-semibold shrink-0 ${
+                  <div
+                    className={`rounded-full shrink-0 ${
                       activeStoryUids.has(profile.uid)
                         ? 'ring-2 ring-yellow-400 ring-offset-1 ring-offset-white dark:ring-offset-[#0B0B0B]'
                         : 'ring-1 ring-white/30'
                     }`}
-                    style={{ backgroundColor: profile.avatarColor }}
                   >
-                    {profile.displayName.slice(0, 1).toUpperCase()}
-                  </span>
+                    <UserAvatar
+                      uid={profile.uid}
+                      name={profile.displayName}
+                      avatarColor={profile.avatarColor}
+                      avatarUrl={profile.avatarUrl}
+                      allowEmptyAvatar
+                      className="w-7 h-7"
+                      textClassName="text-xs font-semibold"
+                    />
+                  </div>
                   <span className="hidden md:inline-block whitespace-nowrap text-xs font-mono max-w-[96px] truncate">
                     @{profile.handle}
                   </span>

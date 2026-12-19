@@ -28,12 +28,16 @@ import {
   createHandleAccount,
   getHandleProfile,
   HANDLE_REGEX,
+  MAX_DISPLAY_NAME_LENGTH,
+  MAX_HANDLE_LENGTH,
   MissingSchemaError,
   normalizeHandle,
+  sanitizeHandleInput,
   updateAccountProfile,
 } from '../services/social';
 import type { UserProfile } from '../types/social';
 import { DraggableSegmentedControl } from './DraggableSegmentedControl';
+import { UserAvatar } from './UserAvatar';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -137,10 +141,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       const suggested = normalizeHandle(
         meta.handle ||
           (authUser.email?.split('@')[0] || 'reader').replace(/[^a-zA-Z0-9_]/g, '_')
-      ).slice(0, 20);
+      ).slice(0, MAX_HANDLE_LENGTH);
       setMode('signup');
       setHandleInput((prev) => prev || suggested);
-      setDisplayName((prev) => prev || meta.display_name || suggested || 'Reader');
+      setDisplayName((prev) =>
+        (prev || meta.display_name || suggested || 'Reader').slice(0, MAX_DISPLAY_NAME_LENGTH)
+      );
       if (meta.avatar_color) setAvatarColor(meta.avatar_color);
       if (meta.bio) setBio(meta.bio);
     } else {
@@ -148,9 +154,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   }, [isOpen, authUser, profile, initialMode]);
 
-  // Live @handle availability check when already authenticated (finishing profile)
+  // Live @handle availability check during signup and profile completion
   useEffect(() => {
-    if (!isOpen || !authUser || profile || needsSqlSetup) {
+    const shouldCheck =
+      isOpen && !profile && !needsSqlSetup && (Boolean(authUser) || mode === 'signup');
+    if (!shouldCheck) {
       setHandleAvailable(null);
       setCheckingHandle(false);
       return;
@@ -158,6 +166,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     const clean = normalizeHandle(handleInput);
     if (!HANDLE_REGEX.test(clean)) {
       setHandleAvailable(null);
+      setCheckingHandle(false);
       return;
     }
 
@@ -184,7 +193,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [handleInput, isOpen, authUser, profile, needsSqlSetup]);
+  }, [handleInput, isOpen, authUser, profile, needsSqlSetup, mode]);
 
   if (!isOpen) return null;
 
@@ -236,7 +245,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setError(null);
 
     if (!handleValid) {
-      setError('Choose a valid @handle (3–24 lowercase letters, numbers, or underscores).');
+      setError(`Choose a valid @handle (3–${MAX_HANDLE_LENGTH} lowercase letters, numbers, underscores (_), or dots (.)).`);
+      return;
+    }
+
+    const trimmedName = displayName.trim();
+    if (!trimmedName) {
+      setError('Display name is required.');
+      return;
+    }
+    if (trimmedName.length > MAX_DISPLAY_NAME_LENGTH) {
+      setError(`Display name must be ${MAX_DISPLAY_NAME_LENGTH} characters or fewer.`);
       return;
     }
 
@@ -250,7 +269,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       let activeUser = authUser;
       if (!activeUser) {
         const { data, error: signUpErr } = await signUpWithHandlePassword(cleanHandle, password, {
-          displayName: displayName.trim() || cleanHandle,
+          displayName: trimmedName,
           bio,
           avatarColor,
         });
@@ -266,7 +285,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         uid: activeUser.id,
         email: activeUser.email || '',
         handle: cleanHandle,
-        displayName: displayName.trim() || cleanHandle,
+        displayName: trimmedName,
         bio,
         avatarColor,
       });
@@ -329,23 +348,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setSuccessMsg(null);
     setBusy(true);
     try {
-      await updateAccountProfile({
+      const updated = await updateAccountProfile({
         uid: profile.uid,
         handle: profile.handle,
+        previousHandle: profile.handle,
         displayName,
         bio,
         avatarColor,
+        avatarUrl: profile.avatarUrl,
+        pronouns: profile.pronouns,
+        gender: profile.gender,
+        email: profile.email,
+        createdAt: profile.createdAt,
       });
-      onProfileUpdated({
-        ...profile,
-        displayName: displayName.trim(),
-        bio: bio.trim(),
-        avatarColor,
-        updatedAt: Date.now(),
-      });
+      onProfileUpdated(updated);
       setSuccessMsg('Profile updated!');
-    } catch {
-      setError('Could not save profile changes. Please try again.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save profile changes. Please try again.');
     } finally {
       setBusy(false);
     }
@@ -413,12 +432,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         {profile ? (
           <form onSubmit={handleSaveProfile} className="space-y-5">
             <div className="flex items-center gap-3.5 pr-8">
-              <div
-                className="w-12 h-12 rounded-full flex items-center justify-center text-white text-lg font-semibold shrink-0"
-                style={{ backgroundColor: avatarColor }}
-              >
-                {profile.displayName.slice(0, 1).toUpperCase()}
-              </div>
+              <UserAvatar
+                uid={profile.uid}
+                name={profile.displayName}
+                avatarColor={avatarColor}
+                avatarUrl={profile.avatarUrl}
+                className="w-12 h-12"
+                textClassName="text-lg font-semibold"
+              />
               <div className="min-w-0">
                 <h2 className="text-lg font-semibold tracking-tight text-black dark:text-white truncate">
                   {profile.displayName}
@@ -431,15 +452,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
             <div className="space-y-3">
               <div>
-                <label className="block text-[11px] font-medium uppercase tracking-wider text-neutral-500 dark:text-neutral-400 mb-1">
-                  Display name
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[11px] font-medium uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                    Display name
+                  </label>
+                  <span className="text-[11px] tabular-nums text-neutral-400">
+                    {displayName.length}/{MAX_DISPLAY_NAME_LENGTH}
+                  </span>
+                </div>
                 <input
                   type="text"
                   required
-                  maxLength={60}
+                  maxLength={MAX_DISPLAY_NAME_LENGTH}
                   value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
+                  onChange={(e) => setDisplayName(e.target.value.slice(0, MAX_DISPLAY_NAME_LENGTH))}
                   className="folio-glass-subtle w-full rounded-2xl px-3.5 py-2.5 text-sm text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
                 />
               </div>
@@ -587,18 +613,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
             <div className="space-y-3">
               <div>
-                <label className="block text-[11px] font-medium uppercase tracking-wider text-neutral-500 dark:text-neutral-400 mb-1">
-                  Handle
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[11px] font-medium uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                    Handle
+                  </label>
+                  <span className="text-[11px] tabular-nums text-neutral-400">
+                    {handleInput.length}/{MAX_HANDLE_LENGTH}
+                  </span>
+                </div>
                 <div className="relative">
                   <AtSign className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     required
                     value={handleInput}
-                    onChange={(e) => setHandleInput(e.target.value.replace(/\s+/g, ''))}
-                    placeholder="your_handle"
-                    maxLength={24}
+                    onChange={(e) => setHandleInput(sanitizeHandleInput(e.target.value))}
+                    placeholder="your.handle_1"
+                    maxLength={MAX_HANDLE_LENGTH}
                     className="folio-glass-subtle w-full rounded-full pl-9 pr-10 py-2.5 text-sm font-mono text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
                   />
                   {checkingHandle && (
@@ -608,7 +639,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 {handleInput && (
                   <p className="mt-1 text-[11px] text-neutral-500 dark:text-neutral-400">
                     {!handleValid
-                      ? 'Use 3–24 lowercase letters, numbers, or underscores.'
+                      ? `Use 3–${MAX_HANDLE_LENGTH} lowercase letters, numbers, underscores (_), or dots (.).`
                       : handleAvailable === true
                       ? `@${cleanHandle} is available!`
                       : handleAvailable === false
@@ -619,15 +650,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
 
               <div>
-                <label className="block text-[11px] font-medium uppercase tracking-wider text-neutral-500 dark:text-neutral-400 mb-1">
-                  Display name
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[11px] font-medium uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                    Display name
+                  </label>
+                  <span className="text-[11px] tabular-nums text-neutral-400">
+                    {displayName.length}/{MAX_DISPLAY_NAME_LENGTH}
+                  </span>
+                </div>
                 <input
                   type="text"
                   required
-                  maxLength={60}
+                  maxLength={MAX_DISPLAY_NAME_LENGTH}
                   value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
+                  onChange={(e) => setDisplayName(e.target.value.slice(0, MAX_DISPLAY_NAME_LENGTH))}
                   placeholder="How friends see you"
                   className="folio-glass-subtle w-full rounded-2xl px-3.5 py-2.5 text-sm text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
                 />
@@ -734,10 +770,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     <input
                       type="text"
                       required
+                      maxLength={MAX_HANDLE_LENGTH}
                       autoComplete="username"
                       value={handleInput}
-                      onChange={(e) => setHandleInput(e.target.value.replace(/\s+/g, ''))}
-                      placeholder="your_handle"
+                      onChange={(e) => setHandleInput(sanitizeHandleInput(e.target.value))}
+                      placeholder="your.handle"
                       className="folio-glass-subtle w-full rounded-full pl-9 pr-4 py-2.5 text-sm font-mono text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
                     />
                   </div>
@@ -788,9 +825,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             ) : (
               <form onSubmit={handleCreateAccount} className="space-y-3">
                 <div>
-                  <label className="block text-[11px] font-medium uppercase tracking-wider text-neutral-500 dark:text-neutral-400 mb-1">
-                    Choose @handle
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[11px] font-medium uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                      Choose @handle
+                    </label>
+                    <span className="text-[11px] tabular-nums text-neutral-400">
+                      {handleInput.length}/{MAX_HANDLE_LENGTH}
+                    </span>
+                  </div>
                   <div className="relative">
                     <AtSign className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
@@ -798,27 +840,49 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       required
                       autoComplete="username"
                       value={handleInput}
-                      onChange={(e) => setHandleInput(e.target.value.replace(/\s+/g, ''))}
-                      placeholder="alex_reads"
-                      maxLength={24}
-                      className="folio-glass-subtle w-full rounded-full pl-9 pr-4 py-2.5 text-sm font-mono text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
+                      onChange={(e) => setHandleInput(sanitizeHandleInput(e.target.value))}
+                      placeholder="alex.reads_1"
+                      maxLength={MAX_HANDLE_LENGTH}
+                      className="folio-glass-subtle w-full rounded-full pl-9 pr-10 py-2.5 text-sm font-mono text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
                     />
+                    {checkingHandle && (
+                      <Loader2 className="w-4 h-4 animate-spin text-neutral-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                    )}
                   </div>
                   <p className="mt-1 text-[11px] text-neutral-500 dark:text-neutral-400">
-                    3–24 chars · lowercase letters, numbers, &amp; underscores
+                    {!handleInput ? (
+                      `Unique · 3–${MAX_HANDLE_LENGTH} chars (a–z, 0–9, _ & .)`
+                    ) : !handleValid ? (
+                      `Use 3–${MAX_HANDLE_LENGTH} lowercase letters, numbers, _ & . only.`
+                    ) : handleAvailable === true ? (
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        @{cleanHandle} is available!
+                      </span>
+                    ) : handleAvailable === false ? (
+                      <span className="text-red-600 dark:text-red-400">
+                        @{cleanHandle} is already taken.
+                      </span>
+                    ) : (
+                      `Unique · 3–${MAX_HANDLE_LENGTH} chars (a–z, 0–9, _ & .)`
+                    )}
                   </p>
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-medium uppercase tracking-wider text-neutral-500 dark:text-neutral-400 mb-1">
-                    Display name
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[11px] font-medium uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                      Display name
+                    </label>
+                    <span className="text-[11px] tabular-nums text-neutral-400">
+                      {displayName.length}/{MAX_DISPLAY_NAME_LENGTH}
+                    </span>
+                  </div>
                   <input
                     type="text"
                     required
-                    maxLength={60}
+                    maxLength={MAX_DISPLAY_NAME_LENGTH}
                     value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
+                    onChange={(e) => setDisplayName(e.target.value.slice(0, MAX_DISPLAY_NAME_LENGTH))}
                     placeholder="Alex"
                     className="folio-glass-subtle w-full rounded-2xl px-3.5 py-2.5 text-sm text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
                   />
@@ -872,7 +936,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
                 <button
                   type="submit"
-                  disabled={busy || !handleValid || !displayName.trim() || password.length < 6}
+                  disabled={
+                    busy ||
+                    !handleValid ||
+                    handleAvailable === false ||
+                    !displayName.trim() ||
+                    password.length < 6
+                  }
                   className="w-full py-3 px-4 rounded-full bg-black text-white dark:bg-white dark:text-black text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 active:scale-[0.98] transition-all disabled:opacity-45"
                 >
                   {busy ? (

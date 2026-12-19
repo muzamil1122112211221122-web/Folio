@@ -8,19 +8,25 @@ import {
   Heart,
   Image as ImageIcon,
   Layers,
+  LayoutGrid,
   Loader2,
   Lock,
   Palette,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
+  Timer,
   Trash2,
   Type,
   Video,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { getChatMediaLocal } from '../services/media';
 import { normalizeHandle, searchHandlesByPrefix } from '../services/social';
+import { UserAvatar } from './UserAvatar';
 import {
   deleteOwnStory,
   getStoryActivityForCreator,
@@ -28,6 +34,7 @@ import {
   publishMediaStory,
   publishTextStory,
   recordStoryView,
+  STORY_DURATION_OPTIONS,
   STORY_THEMES,
   subscribeStories,
   syncCreatorActivityForStory,
@@ -35,6 +42,7 @@ import {
   toggleStoryLike,
   type StoryActivity,
   type StoryCanvasLayout,
+  type StoryDurationSec,
   type StoryFontStyle,
   type StoryKind,
   type StoryOverlayTransform,
@@ -87,7 +95,6 @@ const FONT_OPTIONS: Array<{ id: StoryFontStyle; label: string; sampleClass: stri
 ];
 
 const TEXT_COLORS = [
-  '', // Auto-contrast matching theme
   '#FFFFFF',
   '#111111',
   '#FDE047',
@@ -95,6 +102,38 @@ const TEXT_COLORS = [
   '#60A5FA',
   '#34D399',
 ];
+
+interface CollageSlot {
+  file: File;
+  url: string;
+}
+
+function isCollageLayout(layout: StoryCanvasLayout): boolean {
+  return layout === 'split-2' || layout === 'split-3' || layout === 'grid-4';
+}
+
+function getCollageSlotCount(layout: StoryCanvasLayout): number {
+  if (layout === 'split-2') return 2;
+  if (layout === 'split-3') return 3;
+  if (layout === 'grid-4') return 4;
+  return 1;
+}
+
+function getCollageSlotLabel(layout: StoryCanvasLayout, index: number): string {
+  if (layout === 'split-2') return index === 0 ? 'Left' : 'Right';
+  if (layout === 'split-3') return index === 0 ? 'Top left' : index === 1 ? 'Top right' : 'Bottom';
+  if (layout === 'grid-4') {
+    return ['Top left', 'Top right', 'Bottom left', 'Bottom right'][index] || `Photo ${index + 1}`;
+  }
+  return `Photo ${index + 1}`;
+}
+
+function getInitialStudioThemeId(): string {
+  if (typeof document !== 'undefined' && document.documentElement.classList.contains('dark')) {
+    return 'obsidian';
+  }
+  return 'paper';
+}
 
 function getFontClass(style?: StoryFontStyle): string {
   switch (style) {
@@ -113,8 +152,8 @@ function getFontClass(style?: StoryFontStyle): string {
 }
 
 function getDefaultInkForTheme(themeId: string | undefined): 'auto' | '#FFFFFF' | '#111111' {
-  if (!themeId || themeId === 'adaptive') return 'auto';
-  if (themeId === 'paper' || themeId === 'amber') return '#111111';
+  if (themeId === 'adaptive') return 'auto';
+  if (!themeId || themeId === 'paper' || themeId === 'amber') return '#111111';
   return '#FFFFFF';
 }
 
@@ -134,6 +173,7 @@ function getTextBoxStyles(
 
   const isAuto = resolvedInk === 'auto';
   const isDarkInk = resolvedInk.toLowerCase() === '#111111';
+  const isLightTextCanvas = kind === 'text' && (themeId === 'paper' || themeId === 'amber');
   const neonGlow =
     fontStyle === 'neon'
       ? isAuto
@@ -144,30 +184,45 @@ function getTextBoxStyles(
         : undefined;
 
   if (bgMode === 'solid') {
+    if (isAuto) {
+      return {
+        inkClass: 'text-white dark:text-neutral-950 bg-neutral-950 dark:bg-white',
+        style: {
+          boxShadow: '0 10px 26px rgba(0,0,0,0.22)',
+          textShadow: neonGlow,
+        },
+      };
+    }
+    const useDarkPill = !isDarkInk || isLightTextCanvas;
     return {
-      inkClass: isAuto ? 'text-white dark:text-neutral-950' : '',
+      inkClass: '',
       style: {
-        color: isAuto ? undefined : resolvedInk,
-        backgroundColor: isAuto
-          ? undefined
-          : isDarkInk
-            ? 'rgba(255,255,255,0.96)'
-            : 'rgba(12,12,14,0.9)',
+        color: isDarkInk && isLightTextCanvas ? '#FFFFFF' : resolvedInk,
+        backgroundColor: useDarkPill ? 'rgba(12,12,14,0.92)' : 'rgba(255,255,255,0.96)',
         boxShadow: '0 10px 26px rgba(0,0,0,0.22)',
         textShadow: neonGlow,
       },
     };
   }
   if (bgMode === 'translucent') {
+    if (isAuto) {
+      return {
+        inkClass: 'text-neutral-950 dark:text-white bg-black/10 dark:bg-white/15 backdrop-blur-md',
+        style: {
+          textShadow: neonGlow,
+        },
+      };
+    }
     return {
-      inkClass: isAuto ? 'text-neutral-950 dark:text-white' : '',
+      inkClass: '',
       style: {
-        color: isAuto ? undefined : resolvedInk,
-        backgroundColor: isAuto
-          ? undefined
-          : isDarkInk
-            ? 'rgba(255,255,255,0.56)'
-            : 'rgba(0,0,0,0.44)',
+        color: resolvedInk,
+        backgroundColor:
+          isDarkInk && isLightTextCanvas
+            ? 'rgba(0,0,0,0.08)'
+            : isDarkInk
+              ? 'rgba(255,255,255,0.56)'
+              : 'rgba(0,0,0,0.44)',
         backdropFilter: 'blur(12px)',
         WebkitBackdropFilter: 'blur(12px)',
         border: isDarkInk
@@ -184,6 +239,138 @@ function getTextBoxStyles(
       textShadow: neonGlow,
     },
   };
+}
+
+async function renderCollageToFile(
+  layout: StoryCanvasLayout,
+  slots: Array<CollageSlot | null>,
+  themeId: string
+): Promise<File> {
+  const width = 1080;
+  const height = 1920;
+  const pad = 16;
+  const gap = 14;
+  const radius = 32;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Could not prepare collage canvas.');
+
+  // Paint theme background
+  if (themeId === 'paper') {
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, width, height);
+  } else if (themeId === 'amber') {
+    const grad = ctx.createLinearGradient(0, 0, width, height);
+    grad.addColorStop(0, '#FCD34D');
+    grad.addColorStop(0.5, '#FEF08A');
+    grad.addColorStop(1, '#FDBA74');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+  } else if (themeId === 'emerald') {
+    const grad = ctx.createLinearGradient(0, 0, width, height);
+    grad.addColorStop(0, '#047857');
+    grad.addColorStop(0.5, '#0F766E');
+    grad.addColorStop(1, '#022C22');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+  } else if (themeId === 'indigo') {
+    const grad = ctx.createLinearGradient(0, 0, width, height);
+    grad.addColorStop(0, '#4F46E5');
+    grad.addColorStop(0.5, '#6D28D9');
+    grad.addColorStop(1, '#0F172A');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+  } else if (themeId === 'rose') {
+    const grad = ctx.createLinearGradient(0, 0, width, height);
+    grad.addColorStop(0, '#F43F5E');
+    grad.addColorStop(0.5, '#DB2777');
+    grad.addColorStop(1, '#F59E0B');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+  } else {
+    ctx.fillStyle = '#0B0B0B';
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  const innerW = width - pad * 2;
+  const innerH = height - pad * 2;
+  const halfW = (innerW - gap) / 2;
+  const halfH = (innerH - gap) / 2;
+
+  const rects: Array<{ x: number; y: number; w: number; h: number }> =
+    layout === 'split-2'
+      ? [
+          { x: pad, y: pad, w: halfW, h: innerH },
+          { x: pad + halfW + gap, y: pad, w: halfW, h: innerH },
+        ]
+      : layout === 'split-3'
+        ? [
+            { x: pad, y: pad, w: halfW, h: halfH },
+            { x: pad + halfW + gap, y: pad, w: halfW, h: halfH },
+            { x: pad, y: pad + halfH + gap, w: innerW, h: halfH },
+          ]
+        : [
+            { x: pad, y: pad, w: halfW, h: halfH },
+            { x: pad + halfW + gap, y: pad, w: halfW, h: halfH },
+            { x: pad, y: pad + halfH + gap, w: halfW, h: halfH },
+            { x: pad + halfW + gap, y: pad + halfH + gap, w: halfW, h: halfH },
+          ];
+
+  const loadImg = (file: File) =>
+    new Promise<HTMLImageElement>((resolve, reject) => {
+      const objUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve(img);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        reject(new Error('Could not load one of the collage photos.'));
+      };
+      img.src = objUrl;
+    });
+
+  const drawRoundedClip = (x: number, y: number, w: number, h: number, r: number) => {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  };
+
+  for (let i = 0; i < rects.length; i += 1) {
+    const slot = slots[i];
+    const rect = rects[i];
+    if (!slot) continue;
+    const img = await loadImg(slot.file);
+    const scale = Math.max(rect.w / img.naturalWidth, rect.h / img.naturalHeight);
+    const dw = img.naturalWidth * scale;
+    const dh = img.naturalHeight * scale;
+    const dx = rect.x + (rect.w - dw) / 2;
+    const dy = rect.y + (rect.h - dh) / 2;
+
+    ctx.save();
+    drawRoundedClip(rect.x, rect.y, rect.w, rect.h, radius);
+    ctx.clip();
+    ctx.drawImage(img, dx, dy, dw, dh);
+    ctx.restore();
+  }
+
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob(resolve, 'image/jpeg', 0.9)
+  );
+  if (!blob) throw new Error('Could not export collage photo.');
+  return new File([blob], `folio-layout-${Date.now()}.jpg`, { type: 'image/jpeg' });
 }
 
 function formatStoryAgo(ms: number): string {
@@ -268,9 +455,99 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
     [stories, profile, seenIds]
   );
 
+  const otherGroups = useMemo(
+    () => authorGroups.filter((g) => g.authorUid !== profile.uid),
+    [authorGroups, profile.uid]
+  );
+  const totalItems = 1 + otherGroups.length;
+  const isCentered = totalItems <= 3;
+  const isDraggable = totalItems >= 5;
+
+  const stripRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    startX: number;
+    startScrollLeft: number;
+    moved: boolean;
+  }>({ active: false, pointerId: null, startX: 0, startScrollLeft: 0, moved: false });
+  const suppressClickUntilRef = useRef(0);
+
+  const handleStripPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDraggable || e.pointerType !== 'mouse' || e.button !== 0) return;
+    const el = stripRef.current;
+    if (!el) return;
+    dragRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startScrollLeft: el.scrollLeft,
+      moved: false,
+    };
+  };
+
+  const handleStripPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    const el = stripRef.current;
+    if (!drag.active || !el || e.pointerId !== drag.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    if (!drag.moved && Math.abs(dx) > 4) {
+      drag.moved = true;
+      try {
+        el.setPointerCapture?.(e.pointerId);
+      } catch {
+        // Ignore unsupported capture
+      }
+    }
+    if (drag.moved) {
+      el.scrollLeft = drag.startScrollLeft - dx;
+    }
+  };
+
+  const endStripDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag.active || e.pointerId !== drag.pointerId) return;
+    const el = stripRef.current;
+    if (el && drag.pointerId !== null) {
+      try {
+        if (el.hasPointerCapture?.(drag.pointerId)) {
+          el.releasePointerCapture(drag.pointerId);
+        }
+      } catch {
+        // Ignore release errors
+      }
+    }
+    if (drag.moved) {
+      suppressClickUntilRef.current = Date.now() + 260;
+    }
+    dragRef.current = { active: false, pointerId: null, startX: 0, startScrollLeft: 0, moved: false };
+  };
+
+  const handleStripClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (Date.now() < suppressClickUntilRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
   return (
     <div className="px-3.5 pt-2.5 pb-1">
-      <div className="flex items-center gap-3 overflow-x-auto no-scrollbar pb-1">
+      <div
+        ref={stripRef}
+        onPointerDown={handleStripPointerDown}
+        onPointerMove={handleStripPointerMove}
+        onPointerUp={endStripDrag}
+        onPointerCancel={endStripDrag}
+        onClickCapture={handleStripClickCapture}
+        onDragStart={(e) => e.preventDefault()}
+        className={`flex items-center gap-3 pb-1 ${
+          isCentered
+            ? 'justify-center'
+            : isDraggable
+              ? 'justify-start overflow-x-auto no-scrollbar touch-pan-x cursor-grab active:cursor-grabbing select-none'
+              : 'justify-start'
+        }`}
+      >
         {/* Your Status */}
         <div className="flex flex-col items-center gap-1 shrink-0 w-14">
           <div className="relative">
@@ -290,11 +567,16 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
                   : 'bg-black/10 dark:bg-white/15'
               }`}
             >
-              <div
-                className="w-11 h-11 rounded-full flex items-center justify-center text-white text-sm font-semibold ring-2 ring-white dark:ring-[#0B0B0B]"
-                style={{ backgroundColor: profile.avatarColor }}
-              >
-                {profile.displayName.slice(0, 1).toUpperCase()}
+              <div className="rounded-full ring-2 ring-white dark:ring-[#0B0B0B]">
+                <UserAvatar
+                  uid={profile.uid}
+                  name={profile.displayName}
+                  avatarColor={profile.avatarColor}
+                  avatarUrl={profile.avatarUrl}
+                  allowEmptyAvatar
+                  className="w-11 h-11"
+                  textClassName="text-sm font-semibold"
+                />
               </div>
             </button>
             <button
@@ -312,43 +594,50 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
         </div>
 
         {/* Contacts / Readers Stories */}
-        {authorGroups
-          .filter((g) => g.authorUid !== profile.uid)
-          .map((group) => {
-            const isOnline = onlineUids.has(group.authorUid);
-            return (
-              <button
-                key={group.authorUid}
-                type="button"
-                onClick={() => onOpenStory?.(group.authorUid)}
-                className="flex flex-col items-center gap-1 shrink-0 w-14 group active:scale-95 transition-transform"
+        {otherGroups.map((group) => {
+          const isOnline = onlineUids.has(group.authorUid);
+          return (
+            <button
+              key={group.authorUid}
+              type="button"
+              onClick={() => onOpenStory?.(group.authorUid)}
+              className="flex flex-col items-center gap-1 shrink-0 w-14 group active:scale-95 transition-transform"
+            >
+              <div
+                className={`relative p-[2.5px] rounded-full transition-all ${
+                  group.hasUnviewed
+                    ? 'bg-gradient-to-tr from-yellow-400 via-amber-400 to-yellow-500 shadow-[0_0_12px_rgba(250,204,21,0.3)]'
+                    : 'bg-neutral-300/80 dark:bg-neutral-700/80 opacity-75'
+                }`}
               >
-                <div
-                  className={`relative p-[2.5px] rounded-full ${
-                    group.hasUnviewed
-                      ? 'bg-gradient-to-tr from-yellow-400 via-amber-400 to-yellow-500 shadow-[0_0_12px_rgba(250,204,21,0.3)]'
-                      : 'bg-yellow-400/55 dark:bg-yellow-400/45'
-                  }`}
-                >
-                  <div
-                    className="w-11 h-11 rounded-full flex items-center justify-center text-white text-sm font-semibold ring-2 ring-white dark:ring-[#0B0B0B]"
-                    style={{ backgroundColor: group.authorAvatarColor }}
-                  >
-                    {group.authorDisplayName.slice(0, 1).toUpperCase()}
-                  </div>
-                  {isOnline && (
-                    <span
-                      aria-label="Online"
-                      className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-yellow-400 ring-2 ring-white dark:ring-[#0B0B0B]"
-                    />
-                  )}
+                <div className="rounded-full ring-2 ring-white dark:ring-[#0B0B0B]">
+                  <UserAvatar
+                    uid={group.authorUid}
+                    name={group.authorDisplayName}
+                    avatarColor={group.authorAvatarColor}
+                    className="w-11 h-11"
+                    textClassName="text-sm font-semibold"
+                  />
                 </div>
-                <span className="text-[10px] font-medium text-black dark:text-white truncate max-w-full">
-                  {group.authorDisplayName.split(' ')[0]}
-                </span>
-              </button>
-            );
-          })}
+                {isOnline && (
+                  <span
+                    aria-label="Online"
+                    className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-yellow-400 ring-2 ring-white dark:ring-[#0B0B0B]"
+                  />
+                )}
+              </div>
+              <span
+                className={`text-[10px] font-medium truncate max-w-full ${
+                  group.hasUnviewed
+                    ? 'text-black dark:text-white'
+                    : 'text-neutral-500 dark:text-neutral-400'
+                }`}
+              >
+                {group.authorDisplayName.split(' ')[0]}
+              </span>
+            </button>
+          );
+        })}
       </div>
     </div>
   );
@@ -375,19 +664,31 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
   const [composerKind, setComposerKind] = useState<StoryKind>('text');
   const [storyText, setStoryText] = useState('');
   const [showTextOnMedia, setShowTextOnMedia] = useState(false);
-  const [themeId, setThemeId] = useState<string>('adaptive');
+  const [themeId, setThemeId] = useState<string>(() => getInitialStudioThemeId());
   const [themePickerOpen, setThemePickerOpen] = useState(false);
+  const [layoutPickerOpen, setLayoutPickerOpen] = useState(false);
   const [fontStyle, setFontStyle] = useState<StoryFontStyle>('classic');
-  const [textColor, setTextColor] = useState<string>('');
+  const [textColor, setTextColor] = useState<string>(() =>
+    getDefaultInkForTheme(getInitialStudioThemeId())
+  );
   const [textBgMode, setTextBgMode] = useState<StoryTextBgMode>('none');
   const [canvasLayout, setCanvasLayout] = useState<StoryCanvasLayout>('full');
   const [textTransform, setTextTransform] = useState<StoryOverlayTransform>({ x: 0, y: 0, scale: 1 });
   const [mediaTransform, setMediaTransform] = useState<StoryOverlayTransform>({ x: 0, y: 0, scale: 1 });
   const [activeLayer, setActiveLayer] = useState<'text' | 'media'>('text');
   const [editingTextBox, setEditingTextBox] = useState(false);
+  const [styleBarOpen, setStyleBarOpen] = useState(false);
   const [isGesturing, setIsGesturing] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [selectedPreviewUrl, setSelectedPreviewUrl] = useState<string | null>(null);
+  const [collageSlots, setCollageSlots] = useState<Array<CollageSlot | null>>([
+    null,
+    null,
+    null,
+    null,
+  ]);
+  const [storyDurationSec, setStoryDurationSec] = useState<StoryDurationSec>(15);
+  const [durationPickerOpen, setDurationPickerOpen] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
 
@@ -404,12 +705,19 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
   const [viewerSyncing, setViewerSyncing] = useState(false);
   const [viewerMediaSrc, setViewerMediaSrc] = useState<string | null>(null);
   const [insightsOpen, setInsightsOpen] = useState(false);
+  const [slideElapsedMs, setSlideElapsedMs] = useState(0);
+  const [isHoldingPause, setIsHoldingPause] = useState(false);
+  const [isViewerMuted, setIsViewerMuted] = useState(false);
+  const [viewerAudioBlocked, setViewerAudioBlocked] = useState(false);
+  const [composerVideoMuted, setComposerVideoMuted] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const textTransformRef = useRef(textTransform);
   textTransformRef.current = textTransform;
   const mediaTransformRef = useRef(mediaTransform);
   mediaTransformRef.current = mediaTransform;
+  const collageSlotsRef = useRef(collageSlots);
+  collageSlotsRef.current = collageSlots;
 
   const gestureRef = useRef<{
     target: 'text' | 'media';
@@ -430,8 +738,15 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
   });
 
   const viewerSwipeRef = useRef<{ x: number; y: number } | null>(null);
+  const viewerHoldTimerRef = useRef<number | null>(null);
+  const suppressViewerTapRef = useRef(false);
+  const slideElapsedRef = useRef(0);
+  const viewerVideoRef = useRef<HTMLVideoElement>(null);
+  const composerVideoRef = useRef<HTMLVideoElement>(null);
   const imageFileInputRef = useRef<HTMLInputElement>(null);
   const videoFileInputRef = useRef<HTMLInputElement>(null);
+  const collageFileInputRef = useRef<HTMLInputElement>(null);
+  const activeSlotIndexRef = useRef<number>(0);
 
   useEffect(() => {
     return subscribeStories(
@@ -451,26 +766,45 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
     };
   }, [selectedPreviewUrl]);
 
+  useEffect(() => {
+    return () => {
+      for (const s of collageSlotsRef.current) {
+        if (s?.url) URL.revokeObjectURL(s.url);
+      }
+    };
+  }, []);
+
   // Reset composer fields when Story Studio opens
   useEffect(() => {
     if (!composerOpen) {
       setAudienceSheetOpen(false);
+      setDurationPickerOpen(false);
+      setLayoutPickerOpen(false);
       return;
     }
+    const initialTheme = getInitialStudioThemeId();
+    for (const s of collageSlotsRef.current) {
+      if (s?.url) URL.revokeObjectURL(s.url);
+    }
+    setCollageSlots([null, null, null, null]);
     setComposerKind('text');
     setComposerError(null);
     setStoryText('');
     setShowTextOnMedia(false);
-    setThemeId('adaptive');
+    setThemeId(initialTheme);
     setThemePickerOpen(false);
+    setLayoutPickerOpen(false);
+    setDurationPickerOpen(false);
+    setStoryDurationSec(15);
     setFontStyle('classic');
-    setTextColor('');
+    setTextColor(String(getDefaultInkForTheme(initialTheme)));
     setTextBgMode('none');
     setCanvasLayout('full');
     setTextTransform({ x: 0, y: 0, scale: 1 });
     setMediaTransform({ x: 0, y: 0, scale: 1 });
     setActiveLayer('text');
     setEditingTextBox(true);
+    setStyleBarOpen(false);
     setSelectedFile(null);
     setSelectedPreviewUrl(null);
     setAudienceSheetOpen(false);
@@ -585,6 +919,11 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
   }, [currentStory?.id, profile]);
 
   const closeViewer = () => {
+    if (viewerHoldTimerRef.current) {
+      window.clearTimeout(viewerHoldTimerRef.current);
+      viewerHoldTimerRef.current = null;
+    }
+    setIsHoldingPause(false);
     setViewerPos(null);
     onCloseViewer();
   };
@@ -601,7 +940,9 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
     const nextGroup = authorGroups[activeGroupIndex + 1];
     if (nextGroup) {
       setViewerPos({ authorUid: nextGroup.authorUid, index: 0 });
+      return;
     }
+    closeViewer();
   };
 
   const goPrevSlide = () => {
@@ -616,8 +957,97 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
         authorUid: prevGroup.authorUid,
         index: Math.max(0, prevGroup.stories.length - 1),
       });
+    } else {
+      slideElapsedRef.current = 0;
+      setSlideElapsedMs(0);
     }
   };
+
+  const currentStoryDurationMs = Math.max(5, Number(currentStory?.durationSec) || 15) * 1000;
+  const isViewerMediaLoading = Boolean(
+    currentStory && currentStory.kind !== 'text' && !viewerMediaSrc
+  );
+  const isViewerPaused = isHoldingPause || insightsOpen || isViewerMediaLoading;
+
+  const goNextSlideRef = useRef(goNextSlide);
+  goNextSlideRef.current = goNextSlide;
+
+  useEffect(() => {
+    if (!currentStory || currentStory.authorUid !== profile.uid) return;
+    void syncCreatorActivityForStory(currentStory.id, profile.uid);
+    const timer = window.setInterval(() => {
+      void syncCreatorActivityForStory(currentStory.id, profile.uid);
+    }, 3500);
+    return () => window.clearInterval(timer);
+  }, [currentStory?.id, currentStory?.authorUid, profile.uid, insightsOpen]);
+
+  const playViewerVideo = async (vid: HTMLVideoElement, wantMuted: boolean) => {
+    vid.muted = wantMuted;
+    vid.volume = 1;
+    try {
+      await vid.play();
+      if (!wantMuted) setViewerAudioBlocked(false);
+    } catch {
+      if (!wantMuted) {
+        vid.muted = true;
+        setIsViewerMuted(true);
+        setViewerAudioBlocked(true);
+        try {
+          await vid.play();
+        } catch {
+          // Ignore if video element is not ready
+        }
+      }
+    }
+  };
+
+  useEffect(() => {
+    slideElapsedRef.current = 0;
+    setSlideElapsedMs(0);
+    setIsHoldingPause(false);
+    setViewerAudioBlocked(false);
+    setIsViewerMuted(false);
+  }, [currentStory?.id]);
+
+  useEffect(() => {
+    const vid = viewerVideoRef.current;
+    if (!vid || !currentStory || currentStory.kind !== 'video' || !viewerMediaSrc) return;
+    if (isViewerPaused) {
+      vid.pause();
+    } else {
+      void playViewerVideo(vid, isViewerMuted);
+    }
+  }, [isViewerPaused, isViewerMuted, currentStory?.id, currentStory?.kind, viewerMediaSrc]);
+
+  useEffect(() => {
+    if (!currentStory || isViewerPaused) return;
+    let rafId = 0;
+    let lastTs = performance.now();
+    let completed = false;
+
+    const tick = (now: number) => {
+      const delta = Math.max(0, now - lastTs);
+      lastTs = now;
+      const next = slideElapsedRef.current + delta;
+      if (next >= currentStoryDurationMs) {
+        slideElapsedRef.current = currentStoryDurationMs;
+        setSlideElapsedMs(currentStoryDurationMs);
+        if (!completed) {
+          completed = true;
+          goNextSlideRef.current();
+        }
+        return;
+      }
+      slideElapsedRef.current = next;
+      setSlideElapsedMs(next);
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [currentStory?.id, currentStoryDurationMs, isViewerPaused]);
 
   const audienceCandidates = useMemo(() => {
     const map = new Map<string, HandleProfile & { tag?: string }>();
@@ -686,11 +1116,118 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
     });
   };
 
+  const handleCollageFilesChosen = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []).filter((f) => f.type.startsWith('image/'));
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    const slotCount = getCollageSlotCount(canvasLayout);
+    const startIdx = Math.min(Math.max(0, activeSlotIndexRef.current), slotCount - 1);
+
+    setCollageSlots((prev) => {
+      const next = [...prev];
+      const targetUrl = next[startIdx]?.url;
+      if (targetUrl) URL.revokeObjectURL(targetUrl);
+      next[startIdx] = { file: files[0], url: URL.createObjectURL(files[0]) };
+
+      // If multiple images were selected at once, fill remaining empty slots
+      let fileCursor = 1;
+      for (let i = 0; i < slotCount && fileCursor < files.length; i += 1) {
+        if (i === startIdx || next[i]) continue;
+        next[i] = { file: files[fileCursor], url: URL.createObjectURL(files[fileCursor]) };
+        fileCursor += 1;
+      }
+      return next;
+    });
+
+    setComposerKind('image');
+    setEditingTextBox(false);
+    setStyleBarOpen(false);
+    setThemePickerOpen(false);
+    setDurationPickerOpen(false);
+    setLayoutPickerOpen(false);
+    setComposerError(null);
+  };
+
+  const handleClearCollageSlot = (idx: number) => {
+    setCollageSlots((prev) => {
+      const next = [...prev];
+      const existing = next[idx];
+      if (existing?.url) URL.revokeObjectURL(existing.url);
+      next[idx] = null;
+      return next;
+    });
+  };
+
+  const handleSelectLayout = (nextLayout: StoryCanvasLayout) => {
+    setLayoutPickerOpen(false);
+    setThemePickerOpen(false);
+    setDurationPickerOpen(false);
+    setComposerError(null);
+
+    if (isCollageLayout(nextLayout)) {
+      if (!isCollageLayout(canvasLayout) && selectedFile) {
+        setCollageSlots((prev) => {
+          if (prev[0]) return prev;
+          const next = [...prev];
+          next[0] = { file: selectedFile, url: URL.createObjectURL(selectedFile) };
+          return next;
+        });
+      }
+      setComposerKind('image');
+      setCanvasLayout(nextLayout);
+      setMediaTransform({ x: 0, y: 0, scale: 1 });
+      if (composerKind === 'text' && !showTextOnMedia) {
+        setEditingTextBox(false);
+        setStyleBarOpen(false);
+        setTextColor('#FFFFFF');
+      }
+      return;
+    }
+
+    if (isCollageLayout(canvasLayout) && collageSlots[0]) {
+      if (selectedPreviewUrl) URL.revokeObjectURL(selectedPreviewUrl);
+      setSelectedFile(collageSlots[0].file);
+      setSelectedPreviewUrl(URL.createObjectURL(collageSlots[0].file));
+    }
+    if (composerKind === 'text') {
+      setComposerKind('image');
+      setTextColor('#FFFFFF');
+      setEditingTextBox(false);
+      setStyleBarOpen(false);
+    }
+    setCanvasLayout(nextLayout);
+  };
+
   const handleFileChosen = (e: React.ChangeEvent<HTMLInputElement>, kind: 'image' | 'video') => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+
+    if (kind === 'image' && isCollageLayout(canvasLayout)) {
+      const slotCount = getCollageSlotCount(canvasLayout);
+      const emptyIdx = collageSlots.findIndex((s, i) => i < slotCount && !s);
+      const targetIdx = emptyIdx >= 0 ? emptyIdx : 0;
+      setCollageSlots((prev) => {
+        const next = [...prev];
+        if (next[targetIdx]?.url) URL.revokeObjectURL(next[targetIdx]!.url);
+        next[targetIdx] = { file, url: URL.createObjectURL(file) };
+        return next;
+      });
+      setComposerKind('image');
+      setEditingTextBox(false);
+      setStyleBarOpen(false);
+      setThemePickerOpen(false);
+      setDurationPickerOpen(false);
+      setLayoutPickerOpen(false);
+      setComposerError(null);
+      return;
+    }
+
     if (selectedPreviewUrl) URL.revokeObjectURL(selectedPreviewUrl);
+    if (kind === 'video' && isCollageLayout(canvasLayout)) {
+      setCanvasLayout('full');
+    }
     setComposerKind(kind);
     setSelectedFile(file);
     setSelectedPreviewUrl(URL.createObjectURL(file));
@@ -698,7 +1235,10 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
     setActiveLayer('media');
     setTextColor('#FFFFFF');
     setEditingTextBox(false);
+    setStyleBarOpen(false);
     setThemePickerOpen(false);
+    setDurationPickerOpen(false);
+    setLayoutPickerOpen(false);
     setComposerError(null);
   };
 
@@ -719,6 +1259,8 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
   ) => {
     e.stopPropagation();
     setThemePickerOpen(false);
+    setDurationPickerOpen(false);
+    setLayoutPickerOpen(false);
     const g = gestureRef.current;
 
     if (g.pointers.size === 0) {
@@ -728,10 +1270,12 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
     }
     g.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore unsupported capture
+    if (!editingTextBox || target !== 'text') {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore unsupported capture
+      }
     }
 
     const { center, dist } = getPointerMetrics(g.pointers);
@@ -756,17 +1300,32 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
     const dx = center.x - g.startCenter.x;
     const dy = center.y - g.startCenter.y;
 
-    if (Math.hypot(dx, dy) > 4 || Math.abs(dist - g.startDist) > 4) {
+    if (!g.moved && (Math.hypot(dx, dy) > 6 || Math.abs(dist - g.startDist) > 6)) {
       g.moved = true;
+      try {
+        if (!e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore unsupported capture
+      }
+      if (g.target === 'text' && editingTextBox) {
+        setEditingTextBox(false);
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+      }
     }
 
-    const dxPct = (dx / Math.max(240, rect.width)) * 100;
-    const dyPct = (dy / Math.max(320, rect.height)) * 100;
-    let nx = clamp(g.orig.x + dxPct, -46, 46);
-    let ny = clamp(g.orig.y + dyPct, -46, 46);
+    if (!g.moved) return;
 
-    if (Math.abs(nx) < 1.6) nx = 0;
-    if (Math.abs(ny) < 1.6) ny = 0;
+    const dxPct = (dx / Math.max(1, rect.width)) * 100;
+    const dyPct = (dy / Math.max(1, rect.height)) * 100;
+    let nx = clamp(g.orig.x + dxPct, -42, 42);
+    let ny = clamp(g.orig.y + dyPct, -42, 42);
+
+    if (Math.abs(nx) < 1.1) nx = 0;
+    if (Math.abs(ny) < 1.1) ny = 0;
 
     let nextScale = g.orig.scale;
     if (g.pointers.size >= 2 && g.startDist > 0) {
@@ -828,7 +1387,7 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
         ...prev,
         scale: clamp(prev.scale * factor, 0.4, 3.5),
       }));
-    } else if (composerKind !== 'text' && selectedPreviewUrl) {
+    } else if (composerKind !== 'text' && selectedPreviewUrl && !isCollageLayout(canvasLayout)) {
       setMediaTransform((prev) => ({
         ...prev,
         scale: clamp(prev.scale * factor, 0.4, 3.5),
@@ -862,12 +1421,22 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
       setComposerError('Write something for your status.');
       return;
     }
-    if (composerKind !== 'text' && !selectedFile) {
+    if (composerKind === 'image' && isCollageLayout(canvasLayout)) {
+      const requiredCount = getCollageSlotCount(canvasLayout);
+      const filledCount = collageSlots.slice(0, requiredCount).filter(Boolean).length;
+      if (filledCount < requiredCount) {
+        setComposerError(`Add all ${requiredCount} photos to your layout first.`);
+        return;
+      }
+    } else if (composerKind !== 'text' && !selectedFile) {
       setComposerError(`Please pick a ${composerKind} first.`);
       return;
     }
     setEditingTextBox(false);
+    setStyleBarOpen(false);
     setThemePickerOpen(false);
+    setDurationPickerOpen(false);
+    setLayoutPickerOpen(false);
     setAudienceSheetOpen(true);
   };
 
@@ -896,6 +1465,32 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
           textTransform,
           visibility: storyVisibility,
           allowedUids,
+          durationSec: storyDurationSec,
+        });
+      } else if (composerKind === 'image' && isCollageLayout(canvasLayout)) {
+        const requiredCount = getCollageSlotCount(canvasLayout);
+        const filledCount = collageSlots.slice(0, requiredCount).filter(Boolean).length;
+        if (filledCount < requiredCount) {
+          setComposerError(`Add all ${requiredCount} photos to your layout first.`);
+          setPublishing(false);
+          return;
+        }
+        const collageFile = await renderCollageToFile(canvasLayout, collageSlots, themeId);
+        await publishMediaStory({
+          profile,
+          file: collageFile,
+          kind: 'image',
+          caption: showTextOnMedia ? storyText : undefined,
+          themeId,
+          fontStyle,
+          textColor: textColor || undefined,
+          textBgMode,
+          canvasLayout: 'full',
+          textTransform,
+          mediaTransform: { x: 0, y: 0, scale: 1 },
+          visibility: storyVisibility,
+          allowedUids,
+          durationSec: storyDurationSec,
         });
       } else {
         if (!selectedFile) {
@@ -917,10 +1512,15 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
           mediaTransform,
           visibility: storyVisibility,
           allowedUids,
+          durationSec: storyDurationSec,
         });
       }
       setAudienceSheetOpen(false);
       if (selectedPreviewUrl) URL.revokeObjectURL(selectedPreviewUrl);
+      for (const s of collageSlotsRef.current) {
+        if (s?.url) URL.revokeObjectURL(s.url);
+      }
+      setCollageSlots([null, null, null, null]);
       setSelectedFile(null);
       setSelectedPreviewUrl(null);
       setStoryText('');
@@ -954,12 +1554,23 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
     themeId,
     composerKind
   );
-  const controlPillClass =
+  const isLightComposerCanvas =
+    composerKind === 'text' &&
+    (themeId === 'adaptive' || themeId === 'paper' || themeId === 'amber');
+
+  const studioSurfaceClass =
     composerKind === 'text' && themeId === 'adaptive'
-      ? 'bg-black/8 dark:bg-white/15 text-black dark:text-white border-black/10 dark:border-white/15'
+      ? 'folio-glass text-neutral-900 dark:text-white'
       : composerKind === 'text' && (themeId === 'paper' || themeId === 'amber')
-        ? 'bg-black/10 text-black border-black/15'
-        : 'bg-black/45 text-white border-white/20';
+        ? 'bg-black/[0.06] backdrop-blur-xl border border-black/10 text-neutral-950 shadow-sm'
+        : 'bg-black/45 backdrop-blur-xl border border-white/15 text-white shadow-lg';
+
+  const activeSegClass =
+    composerKind === 'text' && themeId === 'adaptive'
+      ? 'bg-black text-white dark:bg-white dark:text-black shadow-sm'
+      : composerKind === 'text' && (themeId === 'paper' || themeId === 'amber')
+        ? 'bg-black text-white shadow-sm'
+        : 'bg-white text-black shadow-sm';
 
   return (
     <>
@@ -987,6 +1598,14 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
             className="hidden"
             onChange={(e) => handleFileChosen(e, 'video')}
           />
+          <input
+            ref={collageFileInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={handleCollageFilesChosen}
+          />
 
           {/* Interactive Gesture Stage */}
           <div
@@ -995,10 +1614,12 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
             onPointerDown={(e) => {
               if (gestureRef.current.pointers.size > 0) {
                 handleStagePointerDown(gestureRef.current.target, e);
-              } else if (composerKind !== 'text' && selectedPreviewUrl) {
+              } else if (composerKind !== 'text' && selectedPreviewUrl && !isCollageLayout(canvasLayout)) {
                 handleStagePointerDown('media', e);
               } else {
                 setThemePickerOpen(false);
+                setDurationPickerOpen(false);
+                setLayoutPickerOpen(false);
                 setEditingTextBox(false);
               }
             }}
@@ -1031,8 +1652,95 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
               </>
             )}
 
-            {/* Photo / Video Layer */}
-            {composerKind !== 'text' && (
+            {/* Collage Photo Grid Layer */}
+            {composerKind === 'image' && isCollageLayout(canvasLayout) && (
+              <div
+                className={`w-full h-full p-2 pt-[max(4.5rem,calc(env(safe-area-inset-top)+3.75rem))] pb-[max(5.5rem,calc(env(safe-area-inset-bottom)+4.75rem))] grid gap-2 ${
+                  canvasLayout === 'split-2'
+                    ? 'grid-cols-2 grid-rows-1'
+                    : 'grid-cols-2 grid-rows-2'
+                }`}
+              >
+                {Array.from({ length: getCollageSlotCount(canvasLayout) }).map((_, idx) => {
+                  const slot = collageSlots[idx];
+                  const isWideBottom = canvasLayout === 'split-3' && idx === 2;
+                  const slotLabel = getCollageSlotLabel(canvasLayout, idx);
+                  return (
+                    <div
+                      key={idx}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className={`relative rounded-2xl overflow-hidden border transition-colors ${
+                        isWideBottom ? 'col-span-2' : ''
+                      } ${
+                        slot
+                          ? 'border-white/20 bg-black/30'
+                          : 'border-dashed border-black/20 dark:border-white/25 bg-black/15 dark:bg-white/10 backdrop-blur-sm'
+                      }`}
+                    >
+                      {slot ? (
+                        <>
+                          <img
+                            src={slot.url}
+                            alt={slotLabel}
+                            draggable={false}
+                            onClick={() => {
+                              activeSlotIndexRef.current = idx;
+                              collageFileInputRef.current?.click();
+                            }}
+                            className="w-full h-full object-cover cursor-pointer select-none"
+                          />
+                          <div className="absolute top-2 right-2 flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                activeSlotIndexRef.current = idx;
+                                collageFileInputRef.current?.click();
+                              }}
+                              aria-label={`Replace ${slotLabel} photo`}
+                              className="w-7 h-7 rounded-full bg-black/55 hover:bg-black/75 text-white flex items-center justify-center backdrop-blur-md active:scale-90 transition-transform"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleClearCollageSlot(idx);
+                              }}
+                              aria-label={`Remove ${slotLabel} photo`}
+                              className="w-7 h-7 rounded-full bg-black/55 hover:bg-red-500 text-white flex items-center justify-center backdrop-blur-md active:scale-90 transition-colors"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            activeSlotIndexRef.current = idx;
+                            collageFileInputRef.current?.click();
+                          }}
+                          className="w-full h-full flex flex-col items-center justify-center gap-2 text-white/90 hover:bg-black/10 transition-colors active:scale-[0.98]"
+                        >
+                          <span className="w-10 h-10 rounded-full bg-black/45 border border-white/25 flex items-center justify-center shadow-md backdrop-blur-md">
+                            <Plus className="w-5 h-5" />
+                          </span>
+                          <span className="px-2.5 py-0.5 rounded-full bg-black/40 text-[11px] font-semibold backdrop-blur-md">
+                            {slotLabel}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Single Photo / Video Layer */}
+            {composerKind !== 'text' && !isCollageLayout(canvasLayout) && (
               <div
                 style={{
                   transform: `translate3d(${mediaTransform.x}%, ${mediaTransform.y}%, 0) scale(${mediaTransform.scale})`,
@@ -1078,11 +1786,22 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
                   />
                 ) : (
                   <video
+                    ref={composerVideoRef}
                     src={selectedPreviewUrl}
                     autoPlay
                     loop
-                    muted
+                    muted={composerVideoMuted}
                     playsInline
+                    onLoadedData={(e) => {
+                      const vid = e.currentTarget;
+                      vid.muted = composerVideoMuted;
+                      vid.volume = 1;
+                      void vid.play().catch(() => {
+                        vid.muted = true;
+                        setComposerVideoMuted(true);
+                        void vid.play().catch(() => {});
+                      });
+                    }}
                     className={`pointer-events-none select-none ${
                       canvasLayout === 'full'
                         ? 'w-full h-full object-contain'
@@ -1101,35 +1820,41 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
                 onPointerUp={(e) => handleStagePointerUp('text', e)}
                 onPointerCancel={(e) => handleStagePointerUp('text', e)}
                 style={{
-                  transform: `translate3d(${textTransform.x}%, ${textTransform.y}%, 0) scale(${textTransform.scale})`,
+                  left: `${50 + textTransform.x}%`,
+                  top: `${50 + textTransform.y}%`,
+                  transform: `translate3d(-50%, -50%, 0) scale(${textTransform.scale})`,
                 }}
                 className="absolute z-20 max-w-[84%] touch-none cursor-grab active:cursor-grabbing"
               >
                 <div
                   style={studioTextVisual.style}
-                  className={`px-4 py-2.5 rounded-2xl text-center transition-colors ${getFontClass(
+                  className={`px-3.5 py-2 rounded-2xl text-center transition-colors ${getFontClass(
                     fontStyle
-                  )} ${studioTextVisual.inkClass} ${
-                    textBgMode === 'solid' && studioTextVisual.inkClass
-                      ? 'bg-neutral-950 dark:bg-white'
-                      : textBgMode === 'translucent' && studioTextVisual.inkClass
-                        ? 'bg-black/10 dark:bg-white/15 backdrop-blur-md'
-                        : ''
-                  }`}
+                  )} ${studioTextVisual.inkClass}`}
                 >
                   {editingTextBox ? (
-                    <textarea
-                      autoFocus
-                      value={storyText}
-                      onChange={(e) => setStoryText(e.target.value)}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      maxLength={280}
-                      rows={3}
-                      placeholder="Type something…"
-                      className="w-64 sm:w-80 bg-transparent resize-none text-center text-2xl sm:text-3xl leading-snug focus:outline-none placeholder:opacity-45"
-                    />
+                    <div className="inline-grid items-center justify-items-center min-w-0 max-w-[78vw]">
+                      <span
+                        aria-hidden="true"
+                        className="col-start-1 row-start-1 invisible whitespace-pre-wrap break-words font-inherit text-2xl sm:text-3xl leading-snug tracking-[inherit] min-w-[2ch] p-0 m-0"
+                      >
+                        {storyText.length > 0
+                          ? storyText + (storyText.endsWith('\n') ? ' ' : '')
+                          : 'Type…'}
+                      </span>
+                      <textarea
+                        autoFocus
+                        cols={1}
+                        rows={1}
+                        value={storyText}
+                        onChange={(e) => setStoryText(e.target.value)}
+                        maxLength={280}
+                        placeholder="Type…"
+                        className="col-start-1 row-start-1 w-full h-full min-w-0 bg-transparent resize-none overflow-hidden text-center font-inherit text-2xl sm:text-3xl leading-snug tracking-[inherit] p-0 m-0 border-0 focus:outline-none placeholder:opacity-45"
+                      />
+                    </div>
                   ) : (
-                    <p className="text-2xl sm:text-3xl leading-snug break-words whitespace-pre-wrap min-w-[120px]">
+                    <p className="text-2xl sm:text-3xl leading-snug break-words whitespace-pre-wrap min-w-[2ch]">
                       {storyText.trim() || 'Tap to type'}
                     </p>
                   )}
@@ -1138,174 +1863,420 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
             )}
           </div>
 
-          {/* Minimal Top Controls */}
-          <div className="relative z-30 px-3.5 pt-[max(0.85rem,env(safe-area-inset-top))] flex items-center justify-between gap-2 pointer-events-none">
+          {/* Minimal Top Bar */}
+          <div className="relative z-30 px-4 pt-[max(0.9rem,env(safe-area-inset-top))] flex items-center justify-between gap-2 pointer-events-none">
             <button
               type="button"
               onClick={onCloseComposer}
               aria-label="Close status studio"
-              className={`pointer-events-auto w-9 h-9 rounded-full backdrop-blur-md border flex items-center justify-center active:scale-95 transition-transform ${controlPillClass}`}
+              className={`pointer-events-auto w-10 h-10 rounded-full flex items-center justify-center active:scale-95 transition-transform ${studioSurfaceClass}`}
             >
               <X className="w-4 h-4" />
             </button>
 
-            <div className="pointer-events-auto flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  if (composerKind === 'text') {
-                    setEditingTextBox((v) => !v);
-                    setActiveLayer('text');
-                  } else {
-                    setShowTextOnMedia((v) => {
-                      const next = !v;
-                      setEditingTextBox(next);
-                      setActiveLayer(next ? 'text' : 'media');
-                      return next;
-                    });
-                  }
-                }}
-                aria-label="Text tool"
-                className={`h-9 px-3 rounded-full backdrop-blur-md border text-xs font-bold flex items-center justify-center active:scale-95 transition-all ${
-                  (composerKind === 'text' && editingTextBox) || showTextOnMedia
-                    ? 'bg-yellow-400 border-yellow-300 text-black'
-                    : controlPillClass
-                }`}
+            <div className="pointer-events-auto flex items-center gap-2">
+              <div
+                className={`h-10 px-1 rounded-full flex items-center gap-0.5 ${studioSurfaceClass}`}
               >
-                Aa
-              </button>
-
-              {composerKind !== 'text' && (
-                <button
-                  type="button"
-                  onClick={cycleLayout}
-                  aria-label="Switch layout"
-                  className={`h-9 w-9 rounded-full backdrop-blur-md border flex items-center justify-center active:scale-95 transition-transform ${controlPillClass}`}
-                >
-                  <Layers className="w-4 h-4" />
-                </button>
-              )}
-
-              {(composerKind === 'text' || canvasLayout !== 'full') && (
-                <button
-                  type="button"
-                  onClick={() => setThemePickerOpen((v) => !v)}
-                  aria-label="Background theme"
-                  className={`h-9 w-9 rounded-full backdrop-blur-md border flex items-center justify-center active:scale-95 transition-transform ${controlPillClass}`}
-                >
-                  <Palette className="w-4 h-4" />
-                </button>
-              )}
-
-              {hasCustomTransform && (
                 <button
                   type="button"
                   onClick={() => {
-                    setTextTransform({ x: 0, y: composerKind === 'text' ? 0 : 22, scale: 1 });
-                    setMediaTransform({ x: 0, y: 0, scale: 1 });
+                    setThemePickerOpen(false);
+                    setDurationPickerOpen(false);
+                    setLayoutPickerOpen(false);
+                    if (composerKind === 'text') {
+                      setStyleBarOpen((v) => !v);
+                      setEditingTextBox(true);
+                      setActiveLayer('text');
+                    } else if (!showTextOnMedia) {
+                      setShowTextOnMedia(true);
+                      setEditingTextBox(true);
+                      setStyleBarOpen(true);
+                      setActiveLayer('text');
+                      if (!textColor) setTextColor('#FFFFFF');
+                    } else if (!styleBarOpen && !editingTextBox) {
+                      setStyleBarOpen(true);
+                      setEditingTextBox(true);
+                      setActiveLayer('text');
+                    } else {
+                      setStyleBarOpen(false);
+                      setEditingTextBox(false);
+                    }
                   }}
-                  aria-label="Reset position"
-                  className={`h-9 w-9 rounded-full backdrop-blur-md border flex items-center justify-center active:scale-95 transition-transform ${controlPillClass}`}
+                  aria-label="Add or style text"
+                  className={`h-8 px-3 rounded-full text-xs font-bold flex items-center justify-center gap-1 transition-colors ${
+                    (composerKind === 'text' ? styleBarOpen : showTextOnMedia)
+                      ? activeSegClass
+                      : 'hover:bg-black/5 dark:hover:bg-white/10'
+                  }`}
                 >
-                  <RotateCcw className="w-4 h-4" />
+                  <span>Aa</span>
+                  {composerKind !== 'text' && !showTextOnMedia && (
+                    <span className="text-[11px] font-semibold">Text</span>
+                  )}
                 </button>
-              )}
 
-              {editingTextBox && (
+                {composerKind === 'video' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextMuted = !composerVideoMuted;
+                        setComposerVideoMuted(nextMuted);
+                        const vid = composerVideoRef.current;
+                        if (vid) {
+                          vid.muted = nextMuted;
+                          vid.volume = 1;
+                          void vid.play().catch(() => {});
+                        }
+                      }}
+                      aria-label={composerVideoMuted ? 'Unmute preview video' : 'Mute preview video'}
+                      className="h-8 w-8 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+                    >
+                      {composerVideoMuted ? (
+                        <VolumeX className="w-4 h-4" />
+                      ) : (
+                        <Volume2 className="w-4 h-4" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={cycleLayout}
+                      aria-label="Switch video frame"
+                      className="h-8 w-8 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+                    >
+                      <Layers className="w-4 h-4" />
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setThemePickerOpen(false);
+                      setDurationPickerOpen(false);
+                      setLayoutPickerOpen((v) => !v);
+                    }}
+                    aria-label="Collage and layout options"
+                    className={`h-8 w-8 rounded-full flex items-center justify-center transition-colors ${
+                      layoutPickerOpen || isCollageLayout(canvasLayout)
+                        ? activeSegClass
+                        : 'hover:bg-black/5 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <LayoutGrid className="w-4 h-4" />
+                  </button>
+                )}
+
+                {(composerKind === 'text' || canvasLayout !== 'full') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDurationPickerOpen(false);
+                      setLayoutPickerOpen(false);
+                      setThemePickerOpen((v) => !v);
+                    }}
+                    aria-label="Background theme"
+                    className={`h-8 w-8 rounded-full flex items-center justify-center transition-colors ${
+                      themePickerOpen
+                        ? activeSegClass
+                        : 'hover:bg-black/5 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <Palette className="w-4 h-4" />
+                  </button>
+                )}
+
                 <button
                   type="button"
-                  onClick={() => setEditingTextBox(false)}
-                  aria-label="Done typing"
-                  className="h-9 px-3 rounded-full bg-yellow-400 text-black text-xs font-semibold flex items-center gap-1 shadow-md active:scale-95 transition-transform"
+                  onClick={() => {
+                    setThemePickerOpen(false);
+                    setLayoutPickerOpen(false);
+                    setDurationPickerOpen((v) => !v);
+                  }}
+                  aria-label="Story timer duration"
+                  className={`h-8 px-2.5 rounded-full text-[11px] font-semibold flex items-center gap-1 transition-colors ${
+                    durationPickerOpen
+                      ? activeSegClass
+                      : 'hover:bg-black/5 dark:hover:bg-white/10'
+                  }`}
                 >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>Done</span>
+                  <Timer className="w-3.5 h-3.5" />
+                  <span className="font-mono-tabular">
+                    {storyDurationSec === 60 ? '1m' : `${storyDurationSec}s`}
+                  </span>
+                </button>
+
+                {hasCustomTransform && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTextTransform({ x: 0, y: composerKind === 'text' ? 0 : 22, scale: 1 });
+                      setMediaTransform({ x: 0, y: 0, scale: 1 });
+                    }}
+                    aria-label="Reset position"
+                    className="h-8 w-8 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              {editingTextBox && storyText.trim().length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingTextBox(false);
+                    setStyleBarOpen(false);
+                  }}
+                  aria-label="Done typing"
+                  className={`w-10 h-10 rounded-full flex items-center justify-center active:scale-95 transition-transform ${activeSegClass}`}
+                >
+                  <Check className="w-4 h-4 stroke-[2.5]" />
                 </button>
               )}
             </div>
           </div>
 
-          {/* Popover Theme Swatches */}
-          {themePickerOpen && (
-            <div className="relative z-30 mx-auto mt-2 px-3 py-2 rounded-full bg-black/65 backdrop-blur-md border border-white/15 flex items-center gap-2 pointer-events-auto animate-folio-enter">
-              {STORY_THEMES.map((preset) => (
+          {/* Popover Instagram-style Collage & Frame Layout Picker */}
+          {layoutPickerOpen && (
+            <div
+              className={`absolute right-4 top-[calc(max(0.9rem,env(safe-area-inset-top))+3.25rem)] z-30 w-64 p-2.5 rounded-2xl space-y-2 pointer-events-auto animate-folio-enter ${studioSurfaceClass}`}
+            >
+              <div className="grid grid-cols-3 gap-1.5">
                 <button
-                  key={preset.id}
+                  type="button"
+                  onClick={() => handleSelectLayout('split-2')}
+                  className={`p-2 rounded-xl flex flex-col items-center gap-1.5 text-[11px] font-semibold transition-colors ${
+                    canvasLayout === 'split-2' && composerKind === 'image'
+                      ? activeSegClass
+                      : 'hover:bg-black/5 dark:hover:bg-white/10'
+                  }`}
+                >
+                  <span className="w-7 h-9 rounded-md border border-current/40 p-0.5 grid grid-cols-2 gap-0.5">
+                    <span className="rounded-[2px] bg-current opacity-75" />
+                    <span className="rounded-[2px] bg-current opacity-75" />
+                  </span>
+                  <span>2 Split</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectLayout('split-3')}
+                  className={`p-2 rounded-xl flex flex-col items-center gap-1.5 text-[11px] font-semibold transition-colors ${
+                    canvasLayout === 'split-3' && composerKind === 'image'
+                      ? activeSegClass
+                      : 'hover:bg-black/5 dark:hover:bg-white/10'
+                  }`}
+                >
+                  <span className="w-7 h-9 rounded-md border border-current/40 p-0.5 grid grid-cols-2 grid-rows-2 gap-0.5">
+                    <span className="rounded-[2px] bg-current opacity-75" />
+                    <span className="rounded-[2px] bg-current opacity-75" />
+                    <span className="col-span-2 rounded-[2px] bg-current opacity-75" />
+                  </span>
+                  <span>3 Grid</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectLayout('grid-4')}
+                  className={`p-2 rounded-xl flex flex-col items-center gap-1.5 text-[11px] font-semibold transition-colors ${
+                    canvasLayout === 'grid-4' && composerKind === 'image'
+                      ? activeSegClass
+                      : 'hover:bg-black/5 dark:hover:bg-white/10'
+                  }`}
+                >
+                  <span className="w-7 h-9 rounded-md border border-current/40 p-0.5 grid grid-cols-2 grid-rows-2 gap-0.5">
+                    <span className="rounded-[2px] bg-current opacity-75" />
+                    <span className="rounded-[2px] bg-current opacity-75" />
+                    <span className="rounded-[2px] bg-current opacity-75" />
+                    <span className="rounded-[2px] bg-current opacity-75" />
+                  </span>
+                  <span>4 Grid</span>
+                </button>
+              </div>
+
+              {composerKind === 'image' && (
+                <div className="pt-1.5 border-t border-current/10 grid grid-cols-3 gap-1">
+                  {(['full', 'framed', 'polaroid'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => handleSelectLayout(mode)}
+                      className={`py-1.5 rounded-xl text-[11px] font-semibold capitalize transition-colors ${
+                        canvasLayout === mode
+                          ? activeSegClass
+                          : 'opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      {mode}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Popover Theme Swatches (anchored top-right under toolbar) */}
+          {themePickerOpen && (
+            <div
+              className={`absolute right-4 top-[calc(max(0.9rem,env(safe-area-inset-top))+3.25rem)] z-30 p-2.5 rounded-2xl pointer-events-auto animate-folio-enter ${studioSurfaceClass}`}
+            >
+              <div className="flex items-center gap-2.5 p-0.5">
+                {STORY_THEMES.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => {
+                      setThemeId(preset.id);
+                      if (composerKind === 'text') {
+                        if ((preset.id === 'paper' || preset.id === 'amber') && textColor === '#FFFFFF') {
+                          setTextColor('#111111');
+                        } else if (
+                          preset.id !== 'paper' &&
+                          preset.id !== 'amber' &&
+                          textColor === '#111111'
+                        ) {
+                          setTextColor('#FFFFFF');
+                        }
+                      }
+                      setThemePickerOpen(false);
+                    }}
+                    aria-label={`${preset.label} background`}
+                    className={`w-7 h-7 rounded-full border shrink-0 transition-all ${
+                      isLightComposerCanvas
+                        ? 'border-black/15 dark:border-white/30'
+                        : 'border-white/35'
+                    } ${
+                      themeId === preset.id
+                        ? `ring-2 ring-yellow-400 ring-offset-2 ${
+                            isLightComposerCanvas
+                              ? 'ring-offset-white dark:ring-offset-neutral-900'
+                              : 'ring-offset-neutral-900'
+                          }`
+                        : 'hover:scale-105'
+                    }`}
+                    style={{
+                      background: preset.swatchHex,
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Popover Story Duration Picker (anchored flush top-right under toolbar) */}
+          {durationPickerOpen && (
+            <div
+              className={`absolute right-4 top-[calc(max(0.9rem,env(safe-area-inset-top))+3.25rem)] z-30 p-1.5 rounded-2xl grid grid-cols-4 gap-1 pointer-events-auto animate-folio-enter ${studioSurfaceClass}`}
+            >
+              {STORY_DURATION_OPTIONS.map((opt) => (
+                <button
+                  key={opt.seconds}
                   type="button"
                   onClick={() => {
-                    setThemeId(preset.id);
-                    if (composerKind === 'text' && preset.id === 'adaptive') {
-                      setTextColor('');
-                    }
-                    setThemePickerOpen(false);
+                    setStoryDurationSec(opt.seconds);
+                    setDurationPickerOpen(false);
                   }}
-                  aria-label={`${preset.label} background`}
-                  className={`w-6 h-6 rounded-full border border-white/40 transition-transform ${
-                    themeId === preset.id ? 'scale-125 ring-2 ring-yellow-400' : ''
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
+                    storyDurationSec === opt.seconds
+                      ? activeSegClass
+                      : 'opacity-75 hover:opacity-100'
                   }`}
-                  style={{
-                    background:
-                      preset.id === 'adaptive'
-                        ? 'linear-gradient(135deg, #ffffff 50%, #0b0b0b 50%)'
-                        : preset.swatchHex,
-                  }}
-                />
+                >
+                  {opt.shortLabel}
+                </button>
               ))}
             </div>
           )}
 
-          {/* Minimal Bottom Dock */}
-          <div className="relative z-30 px-3.5 pb-[max(0.95rem,env(safe-area-inset-bottom))] space-y-2.5 pointer-events-none mt-auto">
+          {/* Clean Bottom Dock */}
+          <div className="relative z-30 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-3 pointer-events-none mt-auto">
             {composerError && !audienceSheetOpen && (
-              <div className="mx-auto w-fit px-3.5 py-1.5 rounded-full bg-red-500/90 text-white text-xs font-medium pointer-events-auto">
+              <div className="mx-auto w-fit px-3.5 py-1.5 rounded-full bg-red-500 text-white text-xs font-medium pointer-events-auto shadow-md">
                 {composerError}
               </div>
             )}
 
-            {editingTextBox && (composerKind === 'text' || showTextOnMedia) && (
-              <div className="pointer-events-auto max-w-md mx-auto bg-black/55 backdrop-blur-md border border-white/15 rounded-2xl px-2.5 py-2 space-y-2 animate-folio-enter">
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {styleBarOpen && (composerKind === 'text' || showTextOnMedia) && (
+              <div
+                className={`pointer-events-auto max-w-md mx-auto rounded-2xl p-3.5 space-y-3 animate-folio-enter ${studioSurfaceClass}`}
+              >
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
                   <button
                     type="button"
                     onClick={cycleTextBgMode}
                     aria-label="Toggle text highlight"
-                    className={`h-7 px-2.5 rounded-full text-[11px] font-bold shrink-0 border transition-colors ${
+                    className={`h-8 px-2.5 rounded-xl text-xs font-bold shrink-0 transition-colors ${
                       textBgMode !== 'none'
-                        ? 'bg-white text-black border-white'
-                        : 'bg-white/10 text-white border-white/25'
+                        ? activeSegClass
+                        : 'opacity-75 hover:opacity-100'
                     }`}
                   >
                     {textBgMode === 'none' ? 'A' : textBgMode === 'solid' ? 'A■' : 'A▒'}
                   </button>
+
+                  <span
+                    aria-hidden="true"
+                    className={`h-4 w-px shrink-0 mx-0.5 ${
+                      isLightComposerCanvas ? 'bg-black/15 dark:bg-white/15' : 'bg-white/20'
+                    }`}
+                  />
 
                   {FONT_OPTIONS.map((f) => (
                     <button
                       key={f.id}
                       type="button"
                       onClick={() => setFontStyle(f.id)}
-                      className={`h-7 px-2.5 rounded-full text-[11px] shrink-0 transition-colors ${f.sampleClass} ${
+                      className={`h-8 px-3 rounded-xl text-xs shrink-0 transition-colors ${f.sampleClass} ${
                         fontStyle === f.id
-                          ? 'bg-yellow-400 text-black'
-                          : 'bg-white/12 text-white/90 hover:bg-white/20'
+                          ? activeSegClass
+                          : 'opacity-70 hover:opacity-100'
                       }`}
                     >
                       {f.label}
                     </button>
                   ))}
+
+                  {composerKind !== 'text' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowTextOnMedia(false);
+                        setEditingTextBox(false);
+                        setStyleBarOpen(false);
+                        setStoryText('');
+                        setActiveLayer('media');
+                      }}
+                      aria-label="Remove text from media"
+                      className="h-8 w-8 rounded-xl shrink-0 flex items-center justify-center text-red-400 hover:bg-red-500/20 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
 
-                <div className="flex items-center gap-2 px-0.5 overflow-x-auto no-scrollbar">
+                <div className="flex items-center justify-between gap-2 px-1 py-1">
                   {TEXT_COLORS.map((c) => (
                     <button
-                      key={c || 'auto'}
+                      key={c}
                       type="button"
                       onClick={() => setTextColor(c)}
-                      aria-label={c ? `Text color ${c}` : 'Theme contrast color'}
-                      className={`w-5 h-5 rounded-full border border-white/40 shrink-0 transition-transform ${
-                        textColor === c ? 'scale-125 ring-2 ring-yellow-400' : ''
+                      aria-label={`Text color ${c}`}
+                      className={`w-6 h-6 rounded-full border shrink-0 transition-all ${
+                        isLightComposerCanvas
+                          ? 'border-black/15 dark:border-white/30'
+                          : 'border-white/40'
+                      } ${
+                        textColor === c
+                          ? `ring-2 ring-yellow-400 ring-offset-2 ${
+                              isLightComposerCanvas
+                                ? 'ring-offset-white dark:ring-offset-neutral-900'
+                                : 'ring-offset-neutral-900'
+                            }`
+                          : 'hover:scale-105'
                       }`}
                       style={{
-                        background: c || 'linear-gradient(135deg, #111111 50%, #ffffff 50%)',
+                        background: c,
                       }}
                     />
                   ))}
@@ -1313,21 +2284,20 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
               </div>
             )}
 
-            <div className="pointer-events-auto max-w-md mx-auto flex items-center justify-between gap-2">
-              <div
-                className={`flex items-center gap-1 backdrop-blur-md border rounded-full p-1 ${controlPillClass}`}
-              >
+            <div className="pointer-events-auto max-w-md mx-auto flex items-center justify-between gap-3">
+              <div className={`flex items-center gap-0.5 rounded-full p-1 ${studioSurfaceClass}`}>
                 <button
                   type="button"
                   onClick={() => {
                     setComposerKind('text');
+                    setCanvasLayout('full');
                     setActiveLayer('text');
                     setEditingTextBox(true);
-                    if (!textColor) setTextColor('');
+                    if (!textColor) setTextColor(String(getDefaultInkForTheme(themeId)));
                   }}
                   aria-label="Text story"
-                  className={`h-8 px-2.5 rounded-full text-[11px] font-semibold flex items-center gap-1 transition-colors ${
-                    composerKind === 'text' ? 'bg-yellow-400 text-black' : ''
+                  className={`h-9 px-3 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                    composerKind === 'text' ? activeSegClass : 'opacity-75 hover:opacity-100'
                   }`}
                 >
                   <Type className="w-3.5 h-3.5" />
@@ -1335,10 +2305,19 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => imageFileInputRef.current?.click()}
+                  onClick={() => {
+                    if (isCollageLayout(canvasLayout)) {
+                      const slotCount = getCollageSlotCount(canvasLayout);
+                      const emptyIdx = collageSlots.findIndex((s, i) => i < slotCount && !s);
+                      activeSlotIndexRef.current = emptyIdx >= 0 ? emptyIdx : 0;
+                      collageFileInputRef.current?.click();
+                    } else {
+                      imageFileInputRef.current?.click();
+                    }
+                  }}
                   aria-label="Photo story"
-                  className={`h-8 px-2.5 rounded-full text-[11px] font-semibold flex items-center gap-1 transition-colors ${
-                    composerKind === 'image' ? 'bg-yellow-400 text-black' : ''
+                  className={`h-9 px-3 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                    composerKind === 'image' ? activeSegClass : 'opacity-75 hover:opacity-100'
                   }`}
                 >
                   <ImageIcon className="w-3.5 h-3.5" />
@@ -1348,8 +2327,8 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
                   type="button"
                   onClick={() => videoFileInputRef.current?.click()}
                   aria-label="Video story"
-                  className={`h-8 px-2.5 rounded-full text-[11px] font-semibold flex items-center gap-1 transition-colors ${
-                    composerKind === 'video' ? 'bg-yellow-400 text-black' : ''
+                  className={`h-9 px-3 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                    composerKind === 'video' ? activeSegClass : 'opacity-75 hover:opacity-100'
                   }`}
                 >
                   <Video className="w-3.5 h-3.5" />
@@ -1361,7 +2340,7 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
                 type="button"
                 disabled={publishing}
                 onClick={handleRequestShare}
-                className="folio-glass-yellow h-10 px-5 rounded-full text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 shadow-xl active:scale-95 transition-transform disabled:opacity-50"
+                className="h-11 px-6 rounded-full bg-yellow-400 hover:bg-yellow-300 text-[#1A1604] text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 shadow-lg active:scale-95 transition-all disabled:opacity-50"
               >
                 <span>Share</span>
               </button>
@@ -1506,12 +2485,13 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
                                 }`}
                               >
                                 <div className="flex items-center gap-2.5 min-w-0">
-                                  <div
-                                    className="w-8 h-8 rounded-full flex items-center justify-center text-white text-xs font-semibold shrink-0"
-                                    style={{ backgroundColor: person.avatarColor }}
-                                  >
-                                    {person.displayName.slice(0, 1).toUpperCase()}
-                                  </div>
+                                  <UserAvatar
+                                    uid={person.uid}
+                                    name={person.displayName}
+                                    avatarColor={person.avatarColor}
+                                    className="w-8 h-8"
+                                    textClassName="text-xs font-semibold"
+                                  />
                                   <div className="min-w-0">
                                     <p className="text-xs font-semibold truncate">
                                       {person.displayName}
@@ -1538,6 +2518,38 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
                       </div>
                     </div>
                   )}
+
+                  {/* View Timer Duration Selector */}
+                  <div className="p-3 rounded-2xl border border-black/8 dark:border-white/10 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold flex items-center gap-1.5">
+                        <Timer className="w-3.5 h-3.5 text-yellow-500" />
+                        <span>View timer</span>
+                      </span>
+                      <span className="text-[11px] font-mono-tabular text-neutral-500 dark:text-neutral-400">
+                        {STORY_DURATION_OPTIONS.find((o) => o.seconds === storyDurationSec)?.label}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {STORY_DURATION_OPTIONS.map((opt) => {
+                        const active = storyDurationSec === opt.seconds;
+                        return (
+                          <button
+                            key={opt.seconds}
+                            type="button"
+                            onClick={() => setStoryDurationSec(opt.seconds)}
+                            className={`py-2 rounded-xl text-xs font-semibold transition-all active:scale-95 ${
+                              active
+                                ? 'bg-yellow-400 text-[#1A1604] shadow-sm'
+                                : 'bg-black/5 dark:bg-white/10 text-neutral-700 dark:text-neutral-200 hover:bg-black/10 dark:hover:bg-white/15'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
                   {composerError && (
                     <p className="text-xs text-red-600 dark:text-red-400 text-center">
@@ -1598,7 +2610,13 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
           <div className="relative z-20 shrink-0 px-3.5 pt-[max(0.75rem,env(safe-area-inset-top))] space-y-2.5">
             <div className="flex items-center gap-1">
               {activeGroup.stories.map((st, idx) => {
-                const filled = idx <= (viewerPos?.index ?? 0);
+                const currentIdx = viewerPos?.index ?? 0;
+                const progressPct =
+                  idx < currentIdx
+                    ? 100
+                    : idx > currentIdx
+                      ? 0
+                      : Math.min(100, Math.max(0, (slideElapsedMs / currentStoryDurationMs) * 100));
                 return (
                   <div
                     key={st.id}
@@ -1612,7 +2630,7 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
                     }`}
                   >
                     <div
-                      className={`h-full ${
+                      className={`h-full will-change-[width] ${
                         currentStory.kind === 'text' &&
                         (currentStory.themeId === 'adaptive' ||
                           currentStory.themeId === 'paper' ||
@@ -1620,7 +2638,7 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
                           ? 'bg-black dark:bg-white'
                           : 'bg-white'
                       }`}
-                      style={{ width: filled ? '100%' : '0%' }}
+                      style={{ width: `${progressPct}%` }}
                     />
                   </div>
                 );
@@ -1648,11 +2666,14 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
                 }`}
               >
                 <div className="relative shrink-0 p-[2px] rounded-full bg-yellow-400">
-                  <div
-                    className="w-9 h-9 rounded-full flex items-center justify-center text-white text-xs font-semibold ring-2 ring-white dark:ring-black"
-                    style={{ backgroundColor: currentStory.authorAvatarColor }}
-                  >
-                    {currentStory.authorDisplayName.slice(0, 1).toUpperCase()}
+                  <div className="rounded-full ring-2 ring-white dark:ring-black">
+                    <UserAvatar
+                      uid={currentStory.authorUid}
+                      name={currentStory.authorDisplayName}
+                      avatarColor={currentStory.authorAvatarColor}
+                      className="w-9 h-9"
+                      textClassName="text-xs font-semibold"
+                    />
                   </div>
                   {onlineUids.has(currentStory.authorUid) && (
                     <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-yellow-400 ring-2 ring-white dark:ring-black" />
@@ -1686,6 +2707,61 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
               </button>
 
               <div className="flex items-center gap-1.5 shrink-0">
+                {currentStory.kind === 'video' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextMuted = !isViewerMuted;
+                      setIsViewerMuted(nextMuted);
+                      setViewerAudioBlocked(false);
+                      const vid = viewerVideoRef.current;
+                      if (vid) {
+                        vid.muted = nextMuted;
+                        vid.volume = 1;
+                        if (!isViewerPaused) {
+                          void vid.play().catch(() => {});
+                        }
+                      }
+                    }}
+                    aria-label={isViewerMuted ? 'Unmute video' : 'Mute video'}
+                    className={`h-8 rounded-full flex items-center justify-center gap-1.5 backdrop-blur-md transition-colors ${
+                      viewerAudioBlocked && isViewerMuted
+                        ? 'px-2.5 bg-yellow-400 text-[#1A1604] font-semibold text-[11px]'
+                        : 'w-8 bg-black/35 hover:bg-black/55 text-white border border-white/15'
+                    }`}
+                  >
+                    {isViewerMuted ? (
+                      <VolumeX className="w-3.5 h-3.5" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5" />
+                    )}
+                    {viewerAudioBlocked && isViewerMuted && <span>Tap for sound</span>}
+                  </button>
+                )}
+                {(() => {
+                  const secondsLeft = Math.max(
+                    0,
+                    Math.ceil((currentStoryDurationMs - slideElapsedMs) / 1000)
+                  );
+                  const isLightTextTheme =
+                    currentStory.kind === 'text' &&
+                    (currentStory.themeId === 'adaptive' ||
+                      currentStory.themeId === 'paper' ||
+                      currentStory.themeId === 'amber');
+                  return (
+                    <span
+                      aria-label={`${secondsLeft} seconds left`}
+                      className={`h-8 px-2.5 rounded-full text-[11px] font-mono-tabular font-semibold inline-flex items-center gap-1 backdrop-blur-md ${
+                        isLightTextTheme
+                          ? 'bg-black/10 dark:bg-white/15 text-neutral-900 dark:text-white'
+                          : 'bg-black/35 text-white border border-white/15'
+                      }`}
+                    >
+                      <Timer className="w-3 h-3 opacity-80" />
+                      <span>{isHoldingPause ? 'Paused' : `${secondsLeft}s`}</span>
+                    </span>
+                  );
+                })()}
                 {isCreator && (
                   <button
                     type="button"
@@ -1722,16 +2798,38 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
           <div
             onPointerDown={(e) => {
               viewerSwipeRef.current = { x: e.clientX, y: e.clientY };
+              suppressViewerTapRef.current = false;
+              if (viewerHoldTimerRef.current) {
+                window.clearTimeout(viewerHoldTimerRef.current);
+              }
+              viewerHoldTimerRef.current = window.setTimeout(() => {
+                suppressViewerTapRef.current = true;
+                setIsHoldingPause(true);
+              }, 180);
             }}
             onPointerUp={(e) => {
+              if (viewerHoldTimerRef.current) {
+                window.clearTimeout(viewerHoldTimerRef.current);
+                viewerHoldTimerRef.current = null;
+              }
+              setIsHoldingPause(false);
               const start = viewerSwipeRef.current;
               viewerSwipeRef.current = null;
               if (!start) return;
               const dy = e.clientY - start.y;
               const dx = e.clientX - start.x;
               if (dy > 80 && Math.abs(dy) > Math.abs(dx)) {
+                suppressViewerTapRef.current = true;
                 closeViewer();
               }
+            }}
+            onPointerCancel={() => {
+              if (viewerHoldTimerRef.current) {
+                window.clearTimeout(viewerHoldTimerRef.current);
+                viewerHoldTimerRef.current = null;
+              }
+              setIsHoldingPause(false);
+              viewerSwipeRef.current = null;
             }}
             className={`relative flex-1 min-h-0 flex items-center justify-center overflow-hidden ${
               currentStory.kind !== 'text' && (currentStory.canvasLayout || 'full') !== 'full'
@@ -1771,11 +2869,18 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
                   />
                 ) : (
                   <video
+                    ref={viewerVideoRef}
                     key={currentStory.id}
                     src={viewerMediaSrc}
                     autoPlay
                     loop
+                    muted={isViewerMuted}
                     playsInline
+                    onLoadedData={(e) => {
+                      if (!isViewerPaused) {
+                        void playViewerVideo(e.currentTarget, isViewerMuted);
+                      }
+                    }}
                     className={
                       (currentStory.canvasLayout || 'full') === 'full'
                         ? 'w-full h-full object-contain'
@@ -1800,23 +2905,17 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
                 return (
                   <div
                     style={{
-                      transform: currentStory.textTransform
-                        ? `translate3d(${currentStory.textTransform.x}%, ${currentStory.textTransform.y}%, 0) scale(${currentStory.textTransform.scale})`
-                        : undefined,
+                      left: `${50 + (currentStory.textTransform?.x ?? 0)}%`,
+                      top: `${50 + (currentStory.textTransform?.y ?? (currentStory.kind === 'text' ? 0 : 22))}%`,
+                      transform: `translate3d(-50%, -50%, 0) scale(${currentStory.textTransform?.scale ?? 1})`,
                     }}
                     className="pointer-events-none absolute z-10 max-w-[84%]"
                   >
                     <div
                       style={viewerTextVisual.style}
-                      className={`px-4 py-2.5 rounded-2xl text-center ${getFontClass(
+                      className={`px-4 py-2 rounded-2xl text-center ${getFontClass(
                         currentStory.fontStyle
-                      )} ${viewerTextVisual.inkClass} ${
-                        currentStory.textBgMode === 'solid' && viewerTextVisual.inkClass
-                          ? 'bg-neutral-950 dark:bg-white'
-                          : currentStory.textBgMode === 'translucent' && viewerTextVisual.inkClass
-                            ? 'bg-black/10 dark:bg-white/15 backdrop-blur-md'
-                            : ''
-                      }`}
+                      )} ${viewerTextVisual.inkClass}`}
                     >
                       <p className="text-2xl sm:text-3xl leading-snug break-words whitespace-pre-wrap">
                         {currentStory.text}
@@ -1829,13 +2928,25 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
             {/* Tap Zones for Manual Slide Navigation */}
             <button
               type="button"
-              onClick={goPrevSlide}
+              onClick={() => {
+                if (suppressViewerTapRef.current) {
+                  suppressViewerTapRef.current = false;
+                  return;
+                }
+                goPrevSlide();
+              }}
               aria-label="Previous status"
               className="absolute inset-y-0 left-0 w-[30%] z-10 focus:outline-none"
             />
             <button
               type="button"
-              onClick={goNextSlide}
+              onClick={() => {
+                if (suppressViewerTapRef.current) {
+                  suppressViewerTapRef.current = false;
+                  return;
+                }
+                goNextSlide();
+              }}
               aria-label="Next status"
               className="absolute inset-y-0 right-0 w-[30%] z-10 focus:outline-none"
             />
@@ -1877,19 +2988,21 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => void toggleStoryLike(currentStory, profile)}
-              aria-label={likedByMe ? 'Unlike status' : 'Like status'}
-              className={`px-5 py-2.5 rounded-full flex items-center gap-2 text-xs font-semibold backdrop-blur-md border transition-all active:scale-90 ${
-                likedByMe
-                  ? 'bg-rose-500 border-rose-400 text-white shadow-lg'
-                  : 'bg-black/45 border-white/25 text-white hover:bg-black/60'
-              }`}
-            >
-              <Heart className={`w-4 h-4 ${likedByMe ? 'fill-white' : ''}`} />
-              <span>{likedByMe ? 'Liked' : 'Like'}</span>
-            </button>
+            {!isCreator && (
+              <button
+                type="button"
+                onClick={() => void toggleStoryLike(currentStory, profile)}
+                aria-label={likedByMe ? 'Unlike status' : 'Like status'}
+                className={`px-5 py-2.5 rounded-full flex items-center gap-2 text-xs font-semibold backdrop-blur-md border transition-all active:scale-90 ${
+                  likedByMe
+                    ? 'bg-rose-500 border-rose-400 text-white shadow-lg'
+                    : 'bg-black/45 border-white/25 text-white hover:bg-black/60'
+                }`}
+              >
+                <Heart className={`w-4 h-4 ${likedByMe ? 'fill-white' : ''}`} />
+                <span>{likedByMe ? 'Liked' : 'Like'}</span>
+              </button>
+            )}
           </div>
 
           {/* Creator-Only Views & Likes Sheet */}
@@ -1950,12 +3063,13 @@ export const StoryOverlays: React.FC<StoryOverlaysProps> = ({
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
                             <div className="relative shrink-0">
-                              <div
-                                className="w-8 h-8 rounded-full flex items-center justify-center text-white text-xs font-semibold"
-                                style={{ backgroundColor: viewer.avatarColor }}
-                              >
-                                {viewer.displayName.slice(0, 1).toUpperCase()}
-                              </div>
+                              <UserAvatar
+                                uid={viewer.uid}
+                                name={viewer.displayName}
+                                avatarColor={viewer.avatarColor}
+                                className="w-8 h-8"
+                                textClassName="text-xs font-semibold"
+                              />
                               {onlineUids.has(viewer.uid) && (
                                 <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-yellow-400 ring-2 ring-white dark:ring-[#0B0B0B]" />
                               )}

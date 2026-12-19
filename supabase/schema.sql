@@ -4,10 +4,13 @@
 -- 1. Public @handle reader profiles (zero email PII exposed)
 create table if not exists public.profiles (
   uid uuid primary key references auth.users(id) on delete cascade,
-  handle text unique not null check (handle ~ '^[a-z0-9_]{3,24}$'),
+  handle text unique not null check (handle ~ '^[a-z0-9_.]{3,24}$'),
   display_name text not null check (char_length(display_name) between 1 and 60),
   bio text not null default '' check (char_length(bio) <= 160),
   avatar_color text not null default '#111111' check (char_length(avatar_color) between 1 and 24),
+  avatar_url text not null default '' check (char_length(avatar_url) <= 600),
+  pronouns text not null default '' check (char_length(pronouns) <= 32),
+  gender text not null default '' check (char_length(gender) <= 32),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -64,8 +67,8 @@ create table if not exists public.friend_requests (
   request_id text primary key check (request_id = from_uid::text || '_' || to_uid::text),
   from_uid uuid not null references auth.users(id) on delete cascade,
   to_uid uuid not null references auth.users(id) on delete cascade,
-  from_handle text not null check (from_handle ~ '^[a-z0-9_]{3,24}$'),
-  to_handle text not null check (to_handle ~ '^[a-z0-9_]{3,24}$'),
+  from_handle text not null check (from_handle ~ '^[a-z0-9_.]{3,24}$'),
+  to_handle text not null check (to_handle ~ '^[a-z0-9_.]{3,24}$'),
   from_display_name text not null check (char_length(from_display_name) between 1 and 60),
   to_display_name text not null check (char_length(to_display_name) between 1 and 60),
   from_avatar_color text not null default '#111111',
@@ -114,8 +117,8 @@ create table if not exists public.follows (
   follow_id text primary key check (follow_id = follower_uid::text || '_' || following_uid::text),
   follower_uid uuid not null references auth.users(id) on delete cascade,
   following_uid uuid not null references auth.users(id) on delete cascade,
-  follower_handle text not null check (follower_handle ~ '^[a-z0-9_]{3,24}$'),
-  following_handle text not null check (following_handle ~ '^[a-z0-9_]{3,24}$'),
+  follower_handle text not null check (follower_handle ~ '^[a-z0-9_.]{3,24}$'),
+  following_handle text not null check (following_handle ~ '^[a-z0-9_.]{3,24}$'),
   follower_display_name text not null check (char_length(follower_display_name) between 1 and 60),
   following_display_name text not null check (char_length(following_display_name) between 1 and 60),
   follower_avatar_color text not null default '#111111',
@@ -163,8 +166,8 @@ create table if not exists public.chats (
   chat_id text primary key check (chat_id = uid_a::text || '_' || uid_b::text),
   uid_a uuid not null references auth.users(id) on delete cascade,
   uid_b uuid not null references auth.users(id) on delete cascade,
-  handle_a text not null check (handle_a ~ '^[a-z0-9_]{3,24}$'),
-  handle_b text not null check (handle_b ~ '^[a-z0-9_]{3,24}$'),
+  handle_a text not null check (handle_a ~ '^[a-z0-9_.]{3,24}$'),
+  handle_b text not null check (handle_b ~ '^[a-z0-9_.]{3,24}$'),
   display_name_a text not null check (char_length(display_name_a) between 1 and 60),
   display_name_b text not null check (char_length(display_name_b) between 1 and 60),
   avatar_color_a text not null default '#111111',
@@ -211,7 +214,7 @@ create table if not exists public.messages (
   id uuid primary key default gen_random_uuid(),
   chat_id text not null references public.chats(chat_id) on delete cascade,
   sender_uid uuid not null references auth.users(id) on delete cascade,
-  sender_handle text not null check (sender_handle ~ '^[a-z0-9_]{3,24}$'),
+  sender_handle text not null check (sender_handle ~ '^[a-z0-9_.]{3,24}$'),
   kind text not null check (kind in ('text', 'article')),
   text text not null default '' check (char_length(text) <= 2000),
   article_title text not null default '' check (char_length(article_title) <= 300),
@@ -369,3 +372,123 @@ create policy "chat_media_upload_authenticated"
   on storage.objects for insert
   to authenticated
   with check (bucket_id = 'chat-media');
+
+drop policy if exists "chat_media_update_authenticated" on storage.objects;
+create policy "chat_media_update_authenticated"
+  on storage.objects for update
+  to authenticated
+  using (bucket_id = 'chat-media')
+  with check (bucket_id = 'chat-media');
+
+-- 10. Persistent story views & likes (only creator & viewer can read; viewer writes own row)
+create table if not exists public.story_activity (
+  story_id text not null check (char_length(story_id) between 1 and 128),
+  author_uid uuid not null references auth.users(id) on delete cascade,
+  viewer_uid uuid not null references auth.users(id) on delete cascade,
+  viewer_handle text not null check (viewer_handle ~ '^[a-z0-9_.]{3,24}$'),
+  viewer_display_name text not null check (char_length(viewer_display_name) between 1 and 60),
+  viewer_avatar_color text not null default '#111111' check (char_length(viewer_avatar_color) between 1 and 24),
+  viewed_at timestamptz not null default now(),
+  liked boolean not null default false,
+  liked_at timestamptz,
+  primary key (story_id, viewer_uid),
+  check (author_uid <> viewer_uid)
+);
+
+create index if not exists idx_story_activity_author_story
+  on public.story_activity (author_uid, story_id);
+
+alter table public.story_activity enable row level security;
+
+drop policy if exists "story_activity_select_participant" on public.story_activity;
+create policy "story_activity_select_participant"
+  on public.story_activity for select
+  to authenticated
+  using (auth.uid() = author_uid or auth.uid() = viewer_uid);
+
+drop policy if exists "story_activity_insert_viewer" on public.story_activity;
+create policy "story_activity_insert_viewer"
+  on public.story_activity for insert
+  to authenticated
+  with check (auth.uid() = viewer_uid and auth.uid() <> author_uid);
+
+drop policy if exists "story_activity_update_viewer" on public.story_activity;
+create policy "story_activity_update_viewer"
+  on public.story_activity for update
+  to authenticated
+  using (auth.uid() = viewer_uid)
+  with check (auth.uid() = viewer_uid and auth.uid() <> author_uid);
+
+alter table public.story_activity replica identity full;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'story_activity'
+  ) then
+    alter publication supabase_realtime add table public.story_activity;
+  end if;
+end $$;
+
+-- 11. Persistent per-user and for-everyone message deletions
+create table if not exists public.message_deletions (
+  chat_id text not null references public.chats(chat_id) on delete cascade,
+  message_id text not null,
+  uid uuid not null references auth.users(id) on delete cascade,
+  scope text not null check (scope in ('me', 'everyone')),
+  created_at timestamptz not null default now(),
+  primary key (chat_id, message_id, uid, scope)
+);
+
+create index if not exists idx_message_deletions_chat on public.message_deletions (chat_id);
+
+alter table public.message_deletions enable row level security;
+
+drop policy if exists "message_deletions_select_participant" on public.message_deletions;
+create policy "message_deletions_select_participant"
+  on public.message_deletions for select
+  to authenticated
+  using (
+    (scope = 'everyone' or auth.uid() = uid) and
+    exists (
+      select 1 from public.chats c
+      where c.chat_id = message_deletions.chat_id
+        and (c.uid_a = auth.uid() or c.uid_b = auth.uid())
+    )
+  );
+
+drop policy if exists "message_deletions_insert_participant" on public.message_deletions;
+create policy "message_deletions_insert_participant"
+  on public.message_deletions for all
+  to authenticated
+  using (
+    auth.uid() = uid and
+    exists (
+      select 1 from public.chats c
+      where c.chat_id = message_deletions.chat_id
+        and (c.uid_a = auth.uid() or c.uid_b = auth.uid())
+    )
+  )
+  with check (
+    auth.uid() = uid and
+    exists (
+      select 1 from public.chats c
+      where c.chat_id = message_deletions.chat_id
+        and (c.uid_a = auth.uid() or c.uid_b = auth.uid())
+    )
+  );
+
+alter table public.message_deletions replica identity full;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'message_deletions'
+  ) then
+    alter publication supabase_realtime add table public.message_deletions;
+  end if;
+end $$;
+
+

@@ -36,30 +36,85 @@ export function identifierToAuthEmail(rawIdentifier: string): string {
   return handleToAuthEmail(trimmed);
 }
 
+export async function resolveLoginEmailForHandle(rawHandle: string): Promise<string | null> {
+  const clean = rawHandle.trim().replace(/^@+/, '').toLowerCase();
+  if (!clean) return null;
+  const path = `handle-login/${clean}.json`;
+  try {
+    const { data: urlData } = supabase.storage.from('chat-media').getPublicUrl(path);
+    if (urlData?.publicUrl) {
+      const sep = urlData.publicUrl.includes('?') ? '&' : '?';
+      const res = await fetch(`${urlData.publicUrl}${sep}t=${Date.now()}`, {
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const parsed = (await res.json()) as { target?: string };
+        if (parsed?.target && typeof parsed.target === 'string' && parsed.target.includes('@')) {
+          return parsed.target.trim().toLowerCase();
+        }
+      }
+    }
+  } catch {
+    // Fallback to direct handle email
+  }
+  return null;
+}
+
 export async function signUpWithHandlePassword(
   handle: string,
   password: string,
-  metadata?: { displayName?: string; bio?: string; avatarColor?: string }
+  metadata?: {
+    displayName?: string;
+    bio?: string;
+    avatarColor?: string;
+    avatarUrl?: string;
+    pronouns?: string;
+    gender?: string;
+  }
 ) {
+  const clean = handle.trim().replace(/^@+/, '').toLowerCase().slice(0, 24);
+  const cleanDisplayName = (metadata?.displayName || clean).trim().slice(0, 16) || clean.slice(0, 16);
   return supabase.auth.signUp({
-    email: handleToAuthEmail(handle),
+    email: handleToAuthEmail(clean),
     password,
     options: {
       data: {
-        handle: handle.trim().replace(/^@+/, '').toLowerCase(),
-        display_name: metadata?.displayName || handle,
+        handle: clean,
+        login_email: handleToAuthEmail(clean),
+        display_name: cleanDisplayName,
         bio: metadata?.bio || '',
         avatar_color: metadata?.avatarColor || '#111111',
+        avatar_url: metadata?.avatarUrl || '',
+        pronouns: metadata?.pronouns || '',
+        gender: metadata?.gender || '',
       },
     },
   });
 }
 
 export async function signInWithHandlePassword(identifier: string, password: string) {
-  return supabase.auth.signInWithPassword({
-    email: identifierToAuthEmail(identifier),
+  const primaryEmail = identifierToAuthEmail(identifier);
+  const firstTry = await supabase.auth.signInWithPassword({
+    email: primaryEmail,
     password,
   });
+
+  if (!firstTry.error) return firstTry;
+
+  const trimmed = identifier.trim().toLowerCase();
+  const looksLikeHandle = !trimmed.includes('@') || trimmed.startsWith('@');
+  if (looksLikeHandle) {
+    const aliasEmail = await resolveLoginEmailForHandle(trimmed);
+    if (aliasEmail && aliasEmail !== primaryEmail) {
+      const retry = await supabase.auth.signInWithPassword({
+        email: aliasEmail,
+        password,
+      });
+      if (!retry.error) return retry;
+    }
+  }
+
+  return firstTry;
 }
 
 export async function logOut() {

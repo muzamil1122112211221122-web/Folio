@@ -4,6 +4,9 @@ export interface HandleProfile {
   displayName: string;
   bio: string;
   avatarColor: string;
+  avatarUrl?: string;
+  pronouns?: string;
+  gender?: string;
   createdAt?: number;
 }
 

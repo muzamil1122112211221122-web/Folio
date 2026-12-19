@@ -1,16 +1,35 @@
 import { supabase } from '../lib/supabase';
+import { isSafeGiphyUrl } from './giphy';
 
 export type ChatMediaKind = 'image' | 'video';
+export type StoredMediaKind = ChatMediaKind | 'audio';
 export type MediaViewLimit = 1 | 2 | null;
 export type MediaViewsMap = Record<string, number>;
 
 export interface StoredChatMedia {
   id: string;
-  kind: ChatMediaKind;
+  kind: StoredMediaKind;
   mimeType: string;
   name: string;
   dataUrl: string;
+  durationSec?: number;
+  peaks?: number[];
   createdAt: number;
+}
+
+export interface ParsedVoiceMessage {
+  mediaId: string;
+  durationSec: number;
+  remoteUrl?: string;
+  peaks?: number[];
+}
+
+export interface ParsedGifMessage {
+  giphyId: string;
+  url: string;
+  aspectRatio: number;
+  title?: string;
+  cloudId?: string;
 }
 
 export interface PendingMediaAttachment {
@@ -107,6 +126,63 @@ export async function getChatMediaLocal(id: string): Promise<StoredChatMedia | n
   });
 }
 
+export async function deleteChatMediaLocal(id: string): Promise<void> {
+  if (!id) return;
+  MEMORY_CACHE.delete(id);
+  const db = await openMediaDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export function normalizeAudioMimeType(raw?: string | null): string {
+  const base = (raw || '').split(';')[0].trim().toLowerCase();
+  if (base === 'audio/mp4' || base === 'audio/x-m4a' || base === 'audio/m4a' || base === 'audio/aac') {
+    return 'audio/mp4';
+  }
+  if (base === 'audio/ogg') return 'audio/ogg';
+  if (base === 'audio/wav' || base === 'audio/x-wav' || base === 'audio/wave') return 'audio/wav';
+  if (base === 'audio/mpeg' || base === 'audio/mp3') return 'audio/mpeg';
+  if (base === 'audio/webm') return 'audio/webm';
+  return 'audio/webm';
+}
+
+export function dataUrlToBlob(dataUrl: string, fallbackMime = 'audio/webm'): Blob | null {
+  if (!dataUrl || !dataUrl.startsWith('data:')) return null;
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) return null;
+  const header = dataUrl.slice(5, commaIdx);
+  const body = dataUrl.slice(commaIdx + 1);
+  const isBase64 = /;base64/i.test(header);
+  const rawMime = header.split(';')[0].trim();
+  const cleanMime = rawMime.startsWith('audio/')
+    ? normalizeAudioMimeType(rawMime)
+    : rawMime || fallbackMime;
+
+  try {
+    if (isBase64) {
+      const binary = atob(body);
+      const len = binary.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return new Blob([bytes], { type: cleanMime });
+    }
+    return new Blob([decodeURIComponent(body)], { type: cleanMime });
+  } catch {
+    return null;
+  }
+}
+
 function readFileAsDataUrl(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -201,15 +277,42 @@ export function subscribeChatMedia(chatId: string): () => void {
     .on('broadcast', { event: 'media_payload' }, ({ payload }) => {
       if (!payload || typeof payload !== 'object') return;
       const p = payload as Partial<StoredChatMedia>;
-      if (!p.id || !p.dataUrl || (p.kind !== 'image' && p.kind !== 'video')) return;
+      if (
+        !p.id ||
+        !p.dataUrl ||
+        (p.kind !== 'image' && p.kind !== 'video' && p.kind !== 'audio')
+      ) {
+        return;
+      }
+      const fallbackMime =
+        p.kind === 'image' ? 'image/jpeg' : p.kind === 'video' ? 'video/mp4' : 'audio/webm';
+      const fallbackName =
+        p.kind === 'image' ? 'Photo' : p.kind === 'video' ? 'Video' : 'Voice message';
       void saveChatMediaLocal({
         id: p.id,
         kind: p.kind,
-        mimeType: p.mimeType || (p.kind === 'image' ? 'image/jpeg' : 'video/mp4'),
-        name: p.name || (p.kind === 'image' ? 'Photo' : 'Video'),
+        mimeType: p.mimeType || fallbackMime,
+        name: p.name || fallbackName,
         dataUrl: p.dataUrl,
+        durationSec:
+          typeof p.durationSec === 'number' && Number.isFinite(p.durationSec)
+            ? p.durationSec
+            : undefined,
+        peaks: Array.isArray(p.peaks)
+          ? p.peaks.filter((n): n is number => typeof n === 'number' && Number.isFinite(n)).slice(0, 48)
+          : undefined,
         createdAt: p.createdAt || Date.now(),
       });
+    })
+    .on('broadcast', { event: 'media_deleted' }, ({ payload }) => {
+      if (!payload || typeof payload !== 'object') return;
+      const ids = (payload as { ids?: unknown }).ids;
+      if (!Array.isArray(ids)) return;
+      for (const rawId of ids) {
+        if (typeof rawId === 'string' && rawId) {
+          void deleteChatMediaLocal(rawId);
+        }
+      }
     })
     .subscribe();
 
@@ -268,6 +371,347 @@ export async function persistAndShareMedia(
   }
 
   return { mediaId: attachment.id, remoteUrl };
+}
+
+export function formatVoiceDuration(rawSec: number): string {
+  const safe = Math.max(0, Math.round(Number.isFinite(rawSec) ? rawSec : 0));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function encodePeaksToken(peaks?: number[]): string {
+  if (!peaks || peaks.length === 0) return '';
+  return peaks
+    .slice(0, 28)
+    .map((n) => Math.max(1, Math.min(9, Math.round(n * 8) + 1)).toString())
+    .join('');
+}
+
+function decodePeaksToken(token?: string): number[] | undefined {
+  if (!token || !/^[1-9]{4,48}$/.test(token)) return undefined;
+  return token.split('').map((ch) => (Number(ch) - 1) / 8);
+}
+
+export async function persistAndShareVoice(
+  chatId: string,
+  voice: {
+    id: string;
+    mimeType: string;
+    durationSec: number;
+    dataUrl: string;
+    blob: Blob;
+    peaks?: number[];
+  }
+): Promise<{ mediaId: string; remoteUrl?: string }> {
+  const cleanMime = normalizeAudioMimeType(voice.mimeType || voice.blob.type);
+  const uploadBlob =
+    voice.blob.type === cleanMime ? voice.blob : new Blob([voice.blob], { type: cleanMime });
+
+  const record: StoredChatMedia = {
+    id: voice.id,
+    kind: 'audio',
+    mimeType: cleanMime,
+    name: `voice_${voice.id}`,
+    dataUrl: voice.dataUrl,
+    durationSec: voice.durationSec,
+    peaks: voice.peaks,
+    createdAt: Date.now(),
+  };
+
+  await saveChatMediaLocal(record);
+
+  let remoteUrl: string | undefined;
+  const ext = cleanMime.includes('mp4')
+    ? 'm4a'
+    : cleanMime.includes('ogg')
+      ? 'ogg'
+      : cleanMime.includes('wav')
+        ? 'wav'
+        : cleanMime.includes('mpeg')
+          ? 'mp3'
+          : 'webm';
+  const binaryPath = `${chatId}/${voice.id}.${ext}`;
+  const metaPath = `${chatId}/voice_meta/${voice.id}.json`;
+
+  const uploadBinary = async () => {
+    try {
+      const { error } = await supabase.storage.from('chat-media').upload(binaryPath, uploadBlob, {
+        contentType: cleanMime,
+        upsert: true,
+      });
+      if (!error) {
+        const { data } = supabase.storage.from('chat-media').getPublicUrl(binaryPath);
+        if (data?.publicUrl && data.publicUrl.length <= 450) {
+          remoteUrl = data.publicUrl;
+        }
+      }
+    } catch {
+      // Binary audio upload may be filtered by bucket MIME settings; JSON backup below still persists
+    }
+  };
+
+  const uploadJsonBackup = async () => {
+    try {
+      const jsonBlob = new Blob([JSON.stringify(record)], { type: 'application/json' });
+      await supabase.storage.from('chat-media').upload(metaPath, jsonBlob, {
+        contentType: 'application/json',
+        upsert: true,
+      });
+    } catch {
+      // Non-fatal fallback error
+    }
+  };
+
+  await Promise.allSettled([uploadBinary(), uploadJsonBackup()]);
+
+  const channel = activeMediaChannels.get(chatId);
+  if (channel && voice.dataUrl.length <= 750_000) {
+    void channel.send({
+      type: 'broadcast',
+      event: 'media_payload',
+      payload: record,
+    });
+  }
+
+  return { mediaId: voice.id, remoteUrl };
+}
+
+export async function fetchVoiceFromCloud(
+  chatId: string,
+  mediaId: string
+): Promise<StoredChatMedia | null> {
+  if (!chatId || !mediaId) return null;
+  try {
+    const metaPath = `${chatId}/voice_meta/${mediaId}.json`;
+    const { data } = supabase.storage.from('chat-media').getPublicUrl(metaPath);
+    const url = data?.publicUrl;
+    if (!url) return null;
+    const sep = url.includes('?') ? '&' : '?';
+    const res = await fetch(`${url}${sep}t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) return null;
+    const parsed = (await res.json()) as Partial<StoredChatMedia>;
+    if (!parsed || typeof parsed.dataUrl !== 'string' || !parsed.dataUrl.startsWith('data:')) {
+      return null;
+    }
+    const cleanMime = normalizeAudioMimeType(parsed.mimeType);
+    const record: StoredChatMedia = {
+      id: mediaId,
+      kind: 'audio',
+      mimeType: cleanMime,
+      name: parsed.name || `voice_${mediaId}`,
+      dataUrl: parsed.dataUrl,
+      durationSec:
+        typeof parsed.durationSec === 'number' && Number.isFinite(parsed.durationSec)
+          ? parsed.durationSec
+          : undefined,
+      peaks: Array.isArray(parsed.peaks) ? parsed.peaks : undefined,
+      createdAt: parsed.createdAt || Date.now(),
+    };
+    await saveChatMediaLocal(record);
+    return record;
+  } catch {
+    return null;
+  }
+}
+
+export async function persistAndShareGif(
+  chatId: string,
+  gif: {
+    giphyId: string;
+    url: string;
+    aspectRatio: number;
+    title?: string;
+  }
+): Promise<{ cloudId?: string }> {
+  if (!chatId || !isSafeGiphyUrl(gif.url)) return {};
+  const cloudId = `g_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const path = `${chatId}/gif/${cloudId}.json`;
+  try {
+    const blob = new Blob(
+      [
+        JSON.stringify({
+          id: cloudId,
+          giphyId: gif.giphyId,
+          url: gif.url,
+          aspectRatio: gif.aspectRatio,
+          title: gif.title || 'GIF',
+          createdAt: Date.now(),
+        }),
+      ],
+      { type: 'application/json' }
+    );
+    const { error } = await supabase.storage.from('chat-media').upload(path, blob, {
+      contentType: 'application/json',
+      upsert: true,
+    });
+    if (!error) return { cloudId };
+  } catch {
+    // Non-fatal GIF cloud manifest error
+  }
+  return {};
+}
+
+function extractStoragePathFromPublicUrl(publicUrl?: string): string | null {
+  if (!publicUrl) return null;
+  try {
+    const marker = '/storage/v1/object/public/chat-media/';
+    const idx = publicUrl.indexOf(marker);
+    if (idx === -1) return null;
+    const raw = publicUrl.slice(idx + marker.length).split('?')[0].split('#')[0];
+    return raw ? decodeURIComponent(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteMessageMediaFromCloud(
+  chatId: string,
+  messageText: string
+): Promise<void> {
+  if (!chatId || !messageText) return;
+
+  const pathsToRemove = new Set<string>();
+  const localIdsToRemove: string[] = [];
+
+  const voice = parseVoiceMessageText(messageText);
+  if (voice) {
+    localIdsToRemove.push(voice.mediaId);
+    pathsToRemove.add(`${chatId}/voice_meta/${voice.mediaId}.json`);
+    for (const ext of ['webm', 'm4a', 'mp4', 'ogg', 'wav', 'mp3']) {
+      pathsToRemove.add(`${chatId}/${voice.mediaId}.${ext}`);
+    }
+    const urlPath = extractStoragePathFromPublicUrl(voice.remoteUrl);
+    if (urlPath) pathsToRemove.add(urlPath);
+  }
+
+  const gif = parseGifMessageText(messageText);
+  if (gif?.cloudId) {
+    pathsToRemove.add(`${chatId}/gif/${gif.cloudId}.json`);
+  }
+
+  const bundle = parseMediaMessageList(messageText);
+  if (bundle) {
+    for (const item of bundle.items) {
+      localIdsToRemove.push(item.mediaId);
+      const urlPath = extractStoragePathFromPublicUrl(item.remoteUrl);
+      if (urlPath) pathsToRemove.add(urlPath);
+      const exts = item.kind === 'video' ? ['mp4', 'mov', 'webm'] : ['jpg', 'jpeg', 'png', 'webp', 'gif'];
+      for (const ext of exts) {
+        pathsToRemove.add(`${chatId}/${item.mediaId}.${ext}`);
+      }
+    }
+  }
+
+  await Promise.allSettled(localIdsToRemove.map((id) => deleteChatMediaLocal(id)));
+
+  if (localIdsToRemove.length > 0) {
+    const channel = activeMediaChannels.get(chatId);
+    if (channel) {
+      void channel.send({
+        type: 'broadcast',
+        event: 'media_deleted',
+        payload: { ids: localIdsToRemove },
+      });
+    }
+  }
+
+  if (pathsToRemove.size > 0) {
+    try {
+      await supabase.storage.from('chat-media').remove(Array.from(pathsToRemove));
+    } catch {
+      // Non-fatal storage cleanup error
+    }
+  }
+}
+
+export function encodeVoiceMessageText(params: {
+  mediaId: string;
+  durationSec: number;
+  remoteUrl?: string;
+  peaks?: number[];
+  replyPrefix?: string;
+}): string {
+  const dur = Math.max(1, Math.min(600, Math.round(params.durationSec || 1)));
+  const peaksTok = encodePeaksToken(params.peaks);
+  const replyLine = params.replyPrefix ? `${params.replyPrefix}\n` : '';
+  const urlPart = params.remoteUrl ? params.remoteUrl : '';
+  const line = `[[folio:audio:${params.mediaId}|${dur}|${peaksTok}|${urlPart}]]`;
+  return `${replyLine}${line}`.slice(0, 2000);
+}
+
+const VOICE_LINE_RE =
+  /^\[\[folio:audio:([^|\]]+)\|(\d{1,4})(?:\|([1-9]*))?(?:\|([^\]]*))?\]\]$/;
+
+export function parseVoiceMessageText(text: string): ParsedVoiceMessage | null {
+  if (!text) return null;
+  const { body } = stripReplyPrefix(text);
+  const firstLine = body.trim().split('\n')[0]?.trim() || '';
+  const match = firstLine.match(VOICE_LINE_RE);
+  if (!match) return null;
+  const durationSec = Math.max(1, Number.parseInt(match[2], 10) || 1);
+  const peaks = decodePeaksToken(match[3]);
+  const rawUrl = match[4]?.trim() || '';
+  const safeRemoteUrl =
+    rawUrl && (rawUrl.startsWith('https://') || rawUrl.startsWith('http://'))
+      ? rawUrl
+      : undefined;
+  return {
+    mediaId: match[1],
+    durationSec,
+    peaks,
+    remoteUrl: safeRemoteUrl,
+  };
+}
+
+export function encodeGifMessageText(params: {
+  giphyId: string;
+  url: string;
+  aspectRatio?: number;
+  title?: string;
+  cloudId?: string;
+  replyPrefix?: string;
+}): string {
+  const cleanId = params.giphyId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'gif';
+  const ratio = Number.isFinite(params.aspectRatio)
+    ? Math.max(0.45, Math.min(2.6, Number(params.aspectRatio))).toFixed(2)
+    : '1.33';
+  const titlePart = encodeURIComponent((params.title || '').trim().slice(0, 60));
+  const cloudPart = params.cloudId ? `|${params.cloudId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}` : '';
+  const replyLine = params.replyPrefix ? `${params.replyPrefix}\n` : '';
+  return `${replyLine}[[folio:gif:${cleanId}|${ratio}|${titlePart}|${params.url}${cloudPart}]]`.slice(0, 2000);
+}
+
+const GIF_LINE_RE =
+  /^\[\[folio:gif:([^|\]]+)\|(\d+(?:\.\d+)?)\|([^|\]]*)\|([^|\]]+)(?:\|([^\]]+))?\]\]$/;
+
+export function parseGifMessageText(text: string): ParsedGifMessage | null {
+  if (!text) return null;
+  const { body } = stripReplyPrefix(text);
+  const firstLine = body.trim().split('\n')[0]?.trim() || '';
+  const match = firstLine.match(GIF_LINE_RE);
+  if (!match) return null;
+  const url = match[4].trim();
+  if (!isSafeGiphyUrl(url)) return null;
+  const parsedRatio = Number.parseFloat(match[2]);
+  const aspectRatio = Number.isFinite(parsedRatio)
+    ? Math.max(0.45, Math.min(2.6, parsedRatio))
+    : 1.33;
+  let title: string | undefined;
+  try {
+    const decoded = decodeURIComponent(match[3] || '').trim();
+    if (decoded) title = decoded;
+  } catch {
+    title = undefined;
+  }
+  const cloudId = match[5]?.trim() || undefined;
+  return {
+    giphyId: match[1],
+    aspectRatio,
+    title,
+    url,
+    cloudId,
+  };
 }
 
 export function encodeMultiMediaMessageText(params: {
@@ -332,7 +776,7 @@ export interface ParsedReplyMeta {
   replyToId: string;
   senderName: string;
   snippet: string;
-  mediaKind?: 'image' | 'video' | 'article';
+  mediaKind?: 'image' | 'video' | 'audio' | 'gif' | 'article';
   mediaRef?: string;
   viewLimit?: MediaViewLimit;
 }
@@ -379,7 +823,13 @@ export function stripReplyPrefix(text: string): {
     if (match[4]) {
       const decodedExtra = safeDecode(match[4]);
       const [rawKind, rawRef, rawLim] = decodedExtra.split('~');
-      if (rawKind === 'image' || rawKind === 'video' || rawKind === 'article') {
+      if (
+        rawKind === 'image' ||
+        rawKind === 'video' ||
+        rawKind === 'audio' ||
+        rawKind === 'gif' ||
+        rawKind === 'article'
+      ) {
         mediaKind = rawKind;
       }
       if (rawRef) {
@@ -465,6 +915,14 @@ export function parseMediaMessageText(text: string): ParsedChatMedia | null {
 
 export function formatMessagePreviewText(text: string, articleTitle?: string): string {
   const { body } = stripReplyPrefix(text);
+  const voice = parseVoiceMessageText(body);
+  if (voice) {
+    return `Voice message (${formatVoiceDuration(voice.durationSec)})`;
+  }
+  const gif = parseGifMessageText(body);
+  if (gif) {
+    return gif.title && gif.title !== 'GIF' ? `GIF — ${gif.title}` : 'GIF';
+  }
   const bundle = parseMediaMessageList(body);
   if (bundle) {
     const count = bundle.items.length;
