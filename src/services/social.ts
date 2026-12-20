@@ -1709,6 +1709,71 @@ export async function deleteMessageForMe(params: {
   ]);
 }
 
+const CHAT_CLEARED_PREFIX = 'folio_chat_cleared_v1_';
+
+export function getChatClearedAt(myUid: string, chatId: string): number {
+  if (!myUid || !chatId) return 0;
+  try {
+    const raw = localStorage.getItem(`${CHAT_CLEARED_PREFIX}${myUid}_${chatId}`);
+    const parsed = raw ? Number(raw) : 0;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function syncChatClearedAt(myUid: string, chatId: string): Promise<number> {
+  const localTs = getChatClearedAt(myUid, chatId);
+  if (!myUid || !chatId) return localTs;
+  try {
+    const path = `${CHAT_DELETES_FOLDER}/${chatId}/cleared_${myUid}.json`;
+    const { data, error } = await supabase.storage.from('chat-media').download(path);
+    if (error || !data) return localTs;
+    const json = JSON.parse(await data.text()) as { clearedAt?: number };
+    const remoteTs = Number(json?.clearedAt || 0);
+    if (Number.isFinite(remoteTs) && remoteTs > localTs) {
+      try {
+        localStorage.setItem(`${CHAT_CLEARED_PREFIX}${myUid}_${chatId}`, String(remoteTs));
+      } catch {
+        // Ignore storage quota errors
+      }
+      emitLocalSync('folio-chat-cleared-sync', { chatId, clearedAt: remoteTs });
+      return remoteTs;
+    }
+  } catch {
+    // Keep local cleared timestamp
+  }
+  return localTs;
+}
+
+export async function clearChatForMe(params: {
+  chatId: string;
+  myUid: string;
+}): Promise<number> {
+  const { chatId, myUid } = params;
+  const now = Date.now();
+  try {
+    localStorage.setItem(`${CHAT_CLEARED_PREFIX}${myUid}_${chatId}`, String(now));
+  } catch {
+    // Ignore storage quota errors
+  }
+  emitLocalSync('folio-chat-cleared-sync', { chatId, clearedAt: now });
+
+  try {
+    const path = `${CHAT_DELETES_FOLDER}/${chatId}/cleared_${myUid}.json`;
+    const blob = new Blob([JSON.stringify({ clearedAt: now, uid: myUid })], {
+      type: 'application/json',
+    });
+    await supabase.storage.from('chat-media').upload(path, blob, {
+      contentType: 'application/json',
+      upsert: true,
+    });
+  } catch {
+    // Local cache already cleared
+  }
+  return now;
+}
+
 export async function deleteMessageForEveryone(params: {
   chatId: string;
   messageId: string;

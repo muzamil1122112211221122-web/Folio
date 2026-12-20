@@ -594,4 +594,182 @@ begin
   end if;
 end $$;
 
+-- =============================================================================
+-- WHATSAPP-STYLE GROUP CHATS (Target relational schema for groups feature)
+-- Note: The live client works immediately via immutable append-only logs in
+-- chat-media/stories-feed/groups/* with zero manual migration required.
+-- =============================================================================
+
+create table if not exists public.groups (
+  group_id text primary key,
+  name text not null check (char_length(name) between 1 and 80),
+  bio text not null default '' check (char_length(bio) <= 300),
+  avatar_url text not null default '',
+  avatar_color text not null default '#111111',
+  owner_uid uuid not null references auth.users (id) on delete cascade,
+  send_permission text not null default 'everyone' check (send_permission in ('everyone', 'admins')),
+  last_message_text text not null default '',
+  last_message_at bigint not null default 0,
+  created_at bigint not null default (extract(epoch from now()) * 1000)::bigint,
+  updated_at bigint not null default (extract(epoch from now()) * 1000)::bigint
+);
+
+create table if not exists public.group_members (
+  group_id text not null references public.groups (group_id) on delete cascade,
+  uid uuid not null references auth.users (id) on delete cascade,
+  role text not null default 'member' check (role in ('owner', 'admin', 'member')),
+  joined_at bigint not null default (extract(epoch from now()) * 1000)::bigint,
+  primary key (group_id, uid)
+);
+
+create table if not exists public.group_messages (
+  id text primary key,
+  group_id text not null references public.groups (group_id) on delete cascade,
+  sender_uid uuid not null references auth.users (id) on delete cascade,
+  sender_handle text not null default '',
+  sender_display_name text not null default '',
+  sender_avatar_color text not null default '#111111',
+  sender_avatar_url text not null default '',
+  kind text not null default 'text' check (kind in ('text', 'article', 'system')),
+  text text not null default '',
+  article_title text not null default '',
+  article_lang text not null default '',
+  article_description text not null default '',
+  article_extract text not null default '',
+  article_thumbnail text not null default '',
+  created_at bigint not null default (extract(epoch from now()) * 1000)::bigint
+);
+
+alter table public.groups enable row level security;
+alter table public.group_members enable row level security;
+alter table public.group_messages enable row level security;
+
+create policy "groups_select_members"
+  on public.groups for select
+  to authenticated
+  using (
+    exists (
+      select 1 from public.group_members gm
+      where gm.group_id = groups.group_id and gm.uid = auth.uid()
+    )
+  );
+
+create policy "groups_insert_owner"
+  on public.groups for insert
+  to authenticated
+  with check (owner_uid = auth.uid());
+
+create policy "groups_update_admins"
+  on public.groups for update
+  to authenticated
+  using (
+    exists (
+      select 1 from public.group_members gm
+      where gm.group_id = groups.group_id
+        and gm.uid = auth.uid()
+        and gm.role in ('owner', 'admin')
+    )
+  );
+
+create policy "group_members_select_members"
+  on public.group_members for select
+  to authenticated
+  using (
+    exists (
+      select 1 from public.group_members self_gm
+      where self_gm.group_id = group_members.group_id and self_gm.uid = auth.uid()
+    )
+  );
+
+create policy "group_members_insert_admins"
+  on public.group_members for insert
+  to authenticated
+  with check (
+    (uid = auth.uid() and role = 'owner') or exists (
+      select 1 from public.group_members self_gm
+      where self_gm.group_id = group_members.group_id
+        and self_gm.uid = auth.uid()
+        and self_gm.role in ('owner', 'admin')
+    )
+  );
+
+create policy "group_members_update_owner_only"
+  on public.group_members for update
+  to authenticated
+  using (
+    exists (
+      select 1 from public.groups g
+      where g.group_id = group_members.group_id and g.owner_uid = auth.uid()
+    )
+  )
+  with check (role in ('admin', 'member'));
+
+create policy "group_members_delete_self_or_admin"
+  on public.group_members for delete
+  to authenticated
+  using (
+    uid = auth.uid() or exists (
+      select 1 from public.group_members self_gm
+      where self_gm.group_id = group_members.group_id
+        and self_gm.uid = auth.uid()
+        and (
+          self_gm.role = 'owner' or
+          (self_gm.role = 'admin' and group_members.role = 'member')
+        )
+    )
+  );
+
+create policy "group_messages_select_members"
+  on public.group_messages for select
+  to authenticated
+  using (
+    exists (
+      select 1 from public.group_members gm
+      where gm.group_id = group_messages.group_id and gm.uid = auth.uid()
+    )
+  );
+
+create policy "group_messages_insert_permitted"
+  on public.group_messages for insert
+  to authenticated
+  with check (
+    sender_uid = auth.uid() and exists (
+      select 1
+      from public.groups g
+      join public.group_members gm
+        on gm.group_id = g.group_id and gm.uid = auth.uid()
+      where g.group_id = group_messages.group_id
+        and (
+          g.send_permission = 'everyone' or gm.role in ('owner', 'admin')
+        )
+    )
+  );
+
+alter table public.groups replica identity full;
+alter table public.group_members replica identity full;
+alter table public.group_messages replica identity full;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'groups'
+  ) then
+    alter publication supabase_realtime add table public.groups;
+  end if;
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'group_members'
+  ) then
+    alter publication supabase_realtime add table public.group_members;
+  end if;
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'group_messages'
+  ) then
+    alter publication supabase_realtime add table public.group_messages;
+  end if;
+end $$;
+
+
 

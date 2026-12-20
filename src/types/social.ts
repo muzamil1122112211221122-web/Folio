@@ -85,3 +85,57 @@ export interface FollowEdgeItem {
   followingAvatarColor: string;
   createdAt: number;
 }
+
+export type CallLogStatus = 'started' | 'ended' | 'missed' | 'declined' | 'busy' | 'failed';
+
+export type GroupMemberRole = 'owner' | 'admin' | 'member';
+export type GroupSendPermission = 'everyone' | 'admins';
+
+export interface GroupMember {
+  uid: string;
+  handle: string;
+  displayName: string;
+  avatarColor: string;
+  avatarUrl?: string;
+  role: GroupMemberRole;
+  joinedAt: number;
+}
+
+export interface GroupRecord {
+  groupId: string;
+  name: string;
+  bio: string;
+  avatarUrl: string;
+  avatarColor: string;
+  ownerUid: string;
+  adminUids: string[];
+  members: GroupMember[];
+  sendPermission: GroupSendPermission;
+  lastMessageText: string;
+  lastMessageSenderName: string;
+  lastMessageAt: number;
+  lastSenderUid: string;
+  unreadCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface GroupMessage {
+  id: string;
+  groupId: string;
+  senderUid: string;
+  senderHandle: string;
+  senderDisplayName: string;
+  senderAvatarColor: string;
+  senderAvatarUrl?: string;
+  kind: 'text' | 'article' | 'system';
+  text: string;
+  articleTitle: string;
+  articleLang: string;
+  articleDescription: string;
+  articleExtract: string;
+  articleThumbnail: string;
+  createdAt: number;
+  reactions?: Record<string, string>;
+}
+

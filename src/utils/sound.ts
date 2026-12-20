@@ -196,52 +196,7 @@ function encodePcm16MonoWav(samples: Float32Array, sampleRate: number): string |
   return URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
 }
 
-function addRoomReverbAndNormalize(samples: Float32Array, sampleRate: number, targetPeak = 0.78): void {
-  const numSamples = samples.length;
-  const wet = new Float32Array(numSamples);
-  const taps = [
-    { delayMs: 95, gain: 0.26 },
-    { delayMs: 185, gain: 0.16 },
-    { delayMs: 290, gain: 0.09 },
-    { delayMs: 410, gain: 0.045 },
-  ];
-
-  for (let i = 0; i < numSamples; i++) {
-    let acc = samples[i];
-    for (const tap of taps) {
-      const idx = i - Math.floor((tap.delayMs / 1000) * sampleRate);
-      if (idx >= 0) {
-        acc += samples[idx] * tap.gain;
-      }
-    }
-    wet[i] = acc;
-  }
-
-  // Gentle single-pole warmth smoothing on the buffer + fade ends to eliminate loop clicks
-  let prev = 0;
-  let maxAbs = 0.0001;
-  const fadeSamples = Math.floor(sampleRate * 0.015);
-  for (let i = 0; i < numSamples; i++) {
-    const smoothed = prev * 0.18 + wet[i] * 0.82;
-    prev = smoothed;
-    let fade = 1;
-    if (i < fadeSamples) fade = i / fadeSamples;
-    else if (i > numSamples - fadeSamples) fade = (numSamples - i) / fadeSamples;
-    const val = smoothed * fade;
-    samples[i] = val;
-    const abs = Math.abs(val);
-    if (abs > maxAbs) maxAbs = abs;
-  }
-
-  const scale = targetPeak / maxAbs;
-  if (scale < 1 || maxAbs > 0.05) {
-    for (let i = 0; i < numSamples; i++) {
-      samples[i] *= scale;
-    }
-  }
-}
-
-function addWarmGlassNote(
+function addSilkyChimeNote(
   samples: Float32Array,
   sampleRate: number,
   startSec: number,
@@ -256,88 +211,144 @@ function addWarmGlassNote(
 
   for (let i = startIdx; i < endIdx; i++) {
     const t = (i - startIdx) / sampleRate;
-    const attack = 1 - Math.exp(-t * 145);
+    // Soft rounded mallet attack (12ms) + smooth natural decay (no harsh buzz or horn sustain)
+    const attack = 1 - Math.exp(-t * 115);
     const bodyDecay = Math.exp(-t * decayRate);
-    const tailFade =
-      durSec - t < 0.05 ? Math.max(0, (durSec - t) / 0.05) : 1;
+    const tailFade = durSec - t < 0.08 ? Math.max(0, (durSec - t) / 0.08) : 1;
 
-    // Warm electric-piano / felt-marimba harmonic profile (no harsh upper partials)
-    const f1 = Math.sin(2 * Math.PI * freq * t) * 0.72;
-    const f2 = Math.sin(2 * Math.PI * (freq * 2) * t) * Math.exp(-t * (decayRate * 2.1)) * 0.22;
-    const f3 = Math.sin(2 * Math.PI * (freq * 3) * t) * Math.exp(-t * (decayRate * 4.2)) * 0.05;
-    const feltThump = Math.sin(2 * Math.PI * (freq * 0.5) * t) * Math.exp(-t * 36) * 0.1;
-
-    samples[i] += (f1 + f2 + f3 + feltThump) * attack * bodyDecay * tailFade * amp;
+    // Pure glass/kalimba sine + faint airy octave shimmer
+    const fundamental = Math.sin(2 * Math.PI * freq * t) * 0.88;
+    const shimmer = Math.sin(2 * Math.PI * (freq * 2) * t) * Math.exp(-t * (decayRate * 2.2)) * 0.12;
+    samples[i] += (fundamental + shimmer) * attack * bodyDecay * tailFade * amp;
   }
 }
 
-function addSoftRingPulse(
+function addBrightBellNote(
   samples: Float32Array,
   sampleRate: number,
   startSec: number,
-  durSec: number,
   freq: number,
-  amp: number
+  durSec: number,
+  amp: number,
+  decayRate: number
 ): void {
   const numSamples = samples.length;
   const startIdx = Math.floor(startSec * sampleRate);
   const endIdx = Math.min(numSamples, Math.floor((startSec + durSec) * sampleRate));
-  const fadeIn = 0.055;
-  const fadeOut = 0.08;
 
   for (let i = startIdx; i < endIdx; i++) {
     const t = (i - startIdx) / sampleRate;
-    const rise = Math.min(1, t / fadeIn);
-    const fall = Math.min(1, (durSec - t) / fadeOut);
-    const env = Math.sin((Math.min(rise, fall) * Math.PI) / 2);
+    const attack = 1 - Math.exp(-t * 220);
+    const bodyDecay = Math.exp(-t * decayRate);
+    const tailFade = durSec - t < 0.045 ? Math.max(0, (durSec - t) / 0.045) : 1;
 
-    // Pure warm fundamental + soft octave whisper (zero harsh beating)
-    const fundamental = Math.sin(2 * Math.PI * freq * t) * 0.88;
-    const warmth = Math.sin(2 * Math.PI * (freq * 2) * t) * 0.09;
-    samples[i] += (fundamental + warmth) * env * amp;
+    // Crisp modern marimba/chime tone: strong fundamental + clear 2nd/3rd harmonics
+    const f1 = Math.sin(2 * Math.PI * freq * t) * 0.68;
+    const f2 = Math.sin(2 * Math.PI * (freq * 2) * t) * Math.exp(-t * (decayRate * 1.5)) * 0.24;
+    const f3 = Math.sin(2 * Math.PI * (freq * 3) * t) * Math.exp(-t * (decayRate * 2.8)) * 0.08;
+
+    samples[i] += (f1 + f2 + f3) * attack * bodyDecay * tailFade * amp;
   }
 }
 
+function polishCallAudioAndNormalize(
+  samples: Float32Array,
+  sampleRate: number,
+  targetPeak = 0.94
+): void {
+  const numSamples = samples.length;
+  const wet = new Float32Array(numSamples);
+  // Tight, airy reflection taps (no muddy echo tail)
+  const taps = [
+    { delayMs: 55, gain: 0.16 },
+    { delayMs: 115, gain: 0.09 },
+    { delayMs: 190, gain: 0.04 },
+  ];
+
+  for (let i = 0; i < numSamples; i++) {
+    let acc = samples[i];
+    for (const tap of taps) {
+      const idx = i - Math.floor((tap.delayMs / 1000) * sampleRate);
+      if (idx >= 0) {
+        acc += samples[idx] * tap.gain;
+      }
+    }
+    wet[i] = acc;
+  }
+
+  let maxAbs = 0.0001;
+  const fadeSamples = Math.floor(sampleRate * 0.012);
+  for (let i = 0; i < numSamples; i++) {
+    let fade = 1;
+    if (i < fadeSamples) fade = i / fadeSamples;
+    else if (i > numSamples - fadeSamples) fade = (numSamples - i) / fadeSamples;
+    const val = wet[i] * fade;
+    samples[i] = val;
+    const abs = Math.abs(val);
+    if (abs > maxAbs) maxAbs = abs;
+  }
+
+  const scale = targetPeak / maxAbs;
+  if (maxAbs > 0.01) {
+    for (let i = 0; i < numSamples; i++) {
+      samples[i] *= scale;
+    }
+  }
+}
+
+let ringbackSamplesCache: Float32Array | null = null;
+let ringtoneSamplesCache: Float32Array | null = null;
+
 /**
- * Generates a smooth, modern double-pulse calling ringback loop (44.1 kHz)
- * with zero harsh beating or chat-app jingle feel.
+ * Generates a calm, refined two-note acoustic glass/kalimba calling chime (44.1 kHz).
+ * Pure single decaying notes (D5 -> A5) with zero harsh chord or horn feel.
  */
-function buildOutgoingRingbackWavUrl(): string | null {
-  if (ringbackWavUrl) return ringbackWavUrl;
+function getRingbackSamples(): Float32Array {
+  if (ringbackSamplesCache) return ringbackSamplesCache;
   const sampleRate = 44100;
-  const totalSec = 3.0;
+  const totalSec = 2.8;
   const samples = new Float32Array(Math.floor(sampleRate * totalSec));
 
-  // Calm "tuu-tuu ... tuu-tuu" double-pulse ringback at warm 415 Hz (starts immediately)
-  addSoftRingPulse(samples, sampleRate, 0.005, 0.36, 415.3, 0.5);
-  addSoftRingPulse(samples, sampleRate, 0.50, 0.36, 415.3, 0.5);
+  addSilkyChimeNote(samples, sampleRate, 0.02, 587.33, 0.65, 0.78, 5.2); // D5 soft pluck
+  addSilkyChimeNote(samples, sampleRate, 0.28, 880.0, 0.9, 0.68, 4.0);   // A5 warm fifth echo
 
-  addRoomReverbAndNormalize(samples, sampleRate, 0.58);
-  ringbackWavUrl = encodePcm16MonoWav(samples, sampleRate);
-  return ringbackWavUrl;
+  polishCallAudioAndNormalize(samples, sampleRate, 0.88);
+  ringbackSamplesCache = samples;
+  return samples;
 }
 
 /**
- * Generates a calm, original editorial celesta-bell incoming ringtone loop (44.1 kHz).
+ * Generates a bright, uplifting modern marimba/chime incoming ringtone loop (44.1 kHz).
  */
-function buildIncomingRingtoneWavUrl(): string | null {
-  if (ringtoneWavUrl) return ringtoneWavUrl;
+function getRingtoneSamples(): Float32Array {
+  if (ringtoneSamplesCache) return ringtoneSamplesCache;
   const sampleRate = 44100;
-  const totalSec = 3.1;
+  const totalSec = 2.6;
   const samples = new Float32Array(Math.floor(sampleRate * totalSec));
 
-  // Relaxed Gmaj9 acoustic chime phrase (distinct calm cadence)
-  addWarmGlassNote(samples, sampleRate, 0.04, 196.0, 1.25, 0.2, 2.5);   // G3 warm root
-  addWarmGlassNote(samples, sampleRate, 0.04, 587.33, 0.52, 0.44, 4.6); // D5
-  addWarmGlassNote(samples, sampleRate, 0.28, 739.99, 0.52, 0.46, 4.5); // F#5
-  addWarmGlassNote(samples, sampleRate, 0.54, 587.33, 0.56, 0.4, 4.8);  // D5
+  // Pure single staggered bell notes (C5 -> E5 -> G5 -> B5 -> G5 -> C6)
+  addBrightBellNote(samples, sampleRate, 0.02, 523.25, 0.42, 0.55, 5.2); // C5
+  addBrightBellNote(samples, sampleRate, 0.16, 659.25, 0.42, 0.58, 5.0); // E5
+  addBrightBellNote(samples, sampleRate, 0.30, 783.99, 0.48, 0.62, 4.6); // G5
+  addBrightBellNote(samples, sampleRate, 0.46, 987.77, 0.56, 0.56, 4.2); // B5
 
-  addWarmGlassNote(samples, sampleRate, 0.96, 493.88, 0.58, 0.42, 4.4); // B4
-  addWarmGlassNote(samples, sampleRate, 1.18, 783.99, 0.72, 0.48, 3.6); // G5
-  addWarmGlassNote(samples, sampleRate, 1.44, 587.33, 0.85, 0.4, 3.2);  // D5 resolve
+  addBrightBellNote(samples, sampleRate, 0.84, 783.99, 0.42, 0.55, 4.8); // G5
+  addBrightBellNote(samples, sampleRate, 1.00, 1046.5, 0.78, 0.66, 3.8); // C6 crisp resolve
 
-  addRoomReverbAndNormalize(samples, sampleRate, 0.74);
-  ringtoneWavUrl = encodePcm16MonoWav(samples, sampleRate);
+  polishCallAudioAndNormalize(samples, sampleRate, 0.92);
+  ringtoneSamplesCache = samples;
+  return samples;
+}
+
+function buildOutgoingRingbackWavUrl(): string | null {
+  if (ringbackWavUrl) return ringbackWavUrl;
+  ringbackWavUrl = encodePcm16MonoWav(getRingbackSamples(), 44100);
+  return ringbackWavUrl;
+}
+
+function buildIncomingRingtoneWavUrl(): string | null {
+  if (ringtoneWavUrl) return ringtoneWavUrl;
+  ringtoneWavUrl = encodePcm16MonoWav(getRingtoneSamples(), 44100);
   return ringtoneWavUrl;
 }
 
@@ -349,7 +360,7 @@ function getRingbackAudio(): HTMLAudioElement | null {
     ringbackAudioEl = new Audio(url);
     ringbackAudioEl.loop = true;
     ringbackAudioEl.preload = 'auto';
-    ringbackAudioEl.volume = 0.5;
+    ringbackAudioEl.volume = 0.88;
   }
   return ringbackAudioEl;
 }
@@ -362,7 +373,7 @@ function getRingtoneAudio(): HTMLAudioElement | null {
     ringtoneAudioEl = new Audio(url);
     ringtoneAudioEl.loop = true;
     ringtoneAudioEl.preload = 'auto';
-    ringtoneAudioEl.volume = 0.74;
+    ringtoneAudioEl.volume = 0.92;
   }
   return ringtoneAudioEl;
 }
@@ -420,38 +431,6 @@ if (typeof window !== 'undefined') {
   };
   window.addEventListener('pointerdown', unlockOnce, { once: true, passive: true });
   window.addEventListener('keydown', unlockOnce, { once: true, passive: true });
-}
-
-let ringbackSamplesCache: Float32Array | null = null;
-let ringtoneSamplesCache: Float32Array | null = null;
-
-function getRingbackSamples(): Float32Array {
-  if (ringbackSamplesCache) return ringbackSamplesCache;
-  const sampleRate = 44100;
-  const totalSec = 3.0;
-  const samples = new Float32Array(Math.floor(sampleRate * totalSec));
-  addSoftRingPulse(samples, sampleRate, 0.005, 0.36, 415.3, 0.5);
-  addSoftRingPulse(samples, sampleRate, 0.5, 0.36, 415.3, 0.5);
-  addRoomReverbAndNormalize(samples, sampleRate, 0.58);
-  ringbackSamplesCache = samples;
-  return samples;
-}
-
-function getRingtoneSamples(): Float32Array {
-  if (ringtoneSamplesCache) return ringtoneSamplesCache;
-  const sampleRate = 44100;
-  const totalSec = 3.1;
-  const samples = new Float32Array(Math.floor(sampleRate * totalSec));
-  addWarmGlassNote(samples, sampleRate, 0.04, 196.0, 1.25, 0.2, 2.5);
-  addWarmGlassNote(samples, sampleRate, 0.04, 587.33, 0.52, 0.44, 4.6);
-  addWarmGlassNote(samples, sampleRate, 0.28, 739.99, 0.52, 0.46, 4.5);
-  addWarmGlassNote(samples, sampleRate, 0.54, 587.33, 0.56, 0.4, 4.8);
-  addWarmGlassNote(samples, sampleRate, 0.96, 493.88, 0.58, 0.42, 4.4);
-  addWarmGlassNote(samples, sampleRate, 1.18, 783.99, 0.72, 0.48, 3.6);
-  addWarmGlassNote(samples, sampleRate, 1.44, 587.33, 0.85, 0.4, 3.2);
-  addRoomReverbAndNormalize(samples, sampleRate, 0.74);
-  ringtoneSamplesCache = samples;
-  return samples;
 }
 
 let activeResumeFn: (() => void) | null = null;
@@ -612,9 +591,9 @@ function startLoopingAudio(
 }
 
 export function startOutgoingRingbackSound(enabled = true): () => void {
-  return startLoopingAudio(getRingbackAudio, getRingbackSamples, 0.5, enabled);
+  return startLoopingAudio(getRingbackAudio, getRingbackSamples, 0.88, enabled);
 }
 
 export function startIncomingRingtoneSound(enabled = true): () => void {
-  return startLoopingAudio(getRingtoneAudio, getRingtoneSamples, 0.74, enabled);
+  return startLoopingAudio(getRingtoneAudio, getRingtoneSamples, 0.92, enabled);
 }

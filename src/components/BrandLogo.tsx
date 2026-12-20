@@ -1,12 +1,12 @@
 import React from 'react';
+import brandLogoWebp from '../assets/images/brand_logo.webp';
 
 interface BrandLogoProps {
   size?: number;
   className?: string;
 }
 
-export const BRAND_LOGO_URL =
-  '/assets/aistudio/Gemini_Generated_Image_b4f05f6d47886c6f_d1faad9a.png';
+export const BRAND_LOGO_URL = brandLogoWebp;
 
 export const BrandLogo: React.FC<BrandLogoProps> = ({ size = 22, className = '' }) => (
   <span
@@ -17,6 +17,9 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({ size = 22, className = '' 
     <img
       src={BRAND_LOGO_URL}
       alt=""
+      width={size}
+      height={size}
+      decoding="async"
       draggable={false}
       className="w-full h-full object-cover scale-[1.36] pointer-events-none select-none"
     />

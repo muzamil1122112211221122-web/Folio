@@ -8,10 +8,10 @@ import {
   Moon,
   Sun,
 } from 'lucide-react';
-import landingHeroImg from '../assets/images/landing_hero_reading_1797711530796.jpg';
-import landingEditorialImg from '../assets/images/landing_editorial_pages_1797711529816.jpg';
-import landingSocialImg from '../assets/images/landing_social_readers_1797711530931.jpg';
-import landingArchiveImg from '../assets/images/landing_archive_globe_1797711533114.jpg';
+import landingHeroImg from '../assets/images/landing_hero_reading_1797711530796.webp';
+import landingEditorialImg from '../assets/images/landing_editorial_pages_1797711529816.webp';
+import landingSocialImg from '../assets/images/landing_social_readers_1797711530931.webp';
+import landingArchiveImg from '../assets/images/landing_archive_globe_1797711533114.webp';
 import { useLiquidHoldPhysics } from '../hooks/useLiquidHoldPhysics';
 import { playPaperClick } from '../utils/sound';
 import { BrandLogo } from './BrandLogo';
@@ -279,6 +279,11 @@ export const LandingView: React.FC<LandingViewProps> = ({
                 <img
                   src={landingHeroImg}
                   alt="Quiet sunlit architectural library table with an open hardcover encyclopedia and glass tablet"
+                  width={1200}
+                  height={670}
+                  loading="eager"
+                  decoding="async"
+                  fetchPriority="high"
                   referrerPolicy="no-referrer"
                   onError={() => setHeroImgFailed(true)}
                   className="w-full h-full object-cover object-center"
@@ -355,6 +360,10 @@ export const LandingView: React.FC<LandingViewProps> = ({
                   <img
                     src={landingEditorialImg}
                     alt="Open archival encyclopedia pages with fine architectural drawings"
+                    width={800}
+                    height={597}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     onError={() => setEditorialImgFailed(true)}
                     className="w-full h-full object-cover"
@@ -409,6 +418,10 @@ export const LandingView: React.FC<LandingViewProps> = ({
                   <img
                     src={landingArchiveImg}
                     alt="Minimalist obsidian and brushed silver astronomical armillary globe on travertine"
+                    width={800}
+                    height={597}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     onError={() => setArchiveImgFailed(true)}
                     className="w-full h-full object-cover"
@@ -443,6 +456,10 @@ export const LandingView: React.FC<LandingViewProps> = ({
                   <img
                     src={landingSocialImg}
                     alt="Two readers sitting at a sunlit oak library table sharing an article on a phone"
+                    width={800}
+                    height={597}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     onError={() => setSocialImgFailed(true)}
                     className="w-full h-full object-cover"

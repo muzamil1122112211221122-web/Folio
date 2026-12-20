@@ -24,6 +24,17 @@ export interface ParsedVoiceMessage {
   peaks?: number[];
 }
 
+export type CallLogMode = 'audio' | 'video';
+export type CallLogStatusType = 'started' | 'ended' | 'missed' | 'declined' | 'busy' | 'failed';
+
+export interface ParsedCallMessage {
+  mode: CallLogMode;
+  status: CallLogStatusType;
+  startedAt: number;
+  endedAt: number;
+  durationSec: number;
+}
+
 export interface ParsedGifMessage {
   giphyId: string;
   url: string;
@@ -349,7 +360,8 @@ export function subscribeChatMedia(chatId: string): () => void {
 
 export async function persistAndShareMedia(
   chatId: string,
-  attachment: PendingMediaAttachment
+  attachment: PendingMediaAttachment,
+  options?: { storagePathPrefix?: string }
 ): Promise<{ mediaId: string; remoteUrl?: string }> {
   const record: StoredChatMedia = {
     id: attachment.id,
@@ -367,7 +379,9 @@ export async function persistAndShareMedia(
     const ext =
       attachment.name.split('.').pop()?.replace(/[^a-z0-9]/gi, '').slice(0, 6) ||
       (attachment.kind === 'image' ? 'jpg' : 'mp4');
-    const path = `${chatId}/${attachment.id}.${ext}`;
+    const path = options?.storagePathPrefix
+      ? `${options.storagePathPrefix}_${attachment.id}.${ext}`
+      : `${chatId}/${attachment.id}.${ext}`;
     const { error } = await supabase.storage.from('chat-media').upload(path, attachment.file, {
       contentType: attachment.mimeType,
       upsert: true,
@@ -423,7 +437,8 @@ export async function persistAndShareVoice(
     dataUrl: string;
     blob: Blob;
     peaks?: number[];
-  }
+  },
+  options?: { storagePathPrefix?: string; metaPathOverride?: string }
 ): Promise<{ mediaId: string; remoteUrl?: string }> {
   const cleanMime = normalizeAudioMimeType(voice.mimeType || voice.blob.type);
   const uploadBlob =
@@ -452,8 +467,10 @@ export async function persistAndShareVoice(
         : cleanMime.includes('mpeg')
           ? 'mp3'
           : 'webm';
-  const binaryPath = `${chatId}/${voice.id}.${ext}`;
-  const metaPath = `${chatId}/voice_meta/${voice.id}.json`;
+  const binaryPath = options?.storagePathPrefix
+    ? `${options.storagePathPrefix}_${voice.id}.${ext}`
+    : `${chatId}/${voice.id}.${ext}`;
+  const metaPath = options?.metaPathOverride || `${chatId}/voice_meta/${voice.id}.json`;
 
   const uploadBinary = async () => {
     try {
@@ -504,7 +521,9 @@ export async function fetchVoiceFromCloud(
 ): Promise<StoredChatMedia | null> {
   if (!chatId || !mediaId) return null;
   try {
-    const metaPath = `${chatId}/voice_meta/${mediaId}.json`;
+    const metaPath = chatId.startsWith('grp_')
+      ? `stories-feed/groups/${chatId}/voice_meta/${mediaId}.json`
+      : `${chatId}/voice_meta/${mediaId}.json`;
     const { data } = supabase.storage.from('chat-media').getPublicUrl(metaPath);
     const url = data?.publicUrl;
     if (!url) return null;
@@ -953,8 +972,66 @@ export function parseMediaMessageText(text: string): ParsedChatMedia | null {
   };
 }
 
+export function formatCallDurationShort(rawSec: number): string {
+  const safe = Math.max(0, Math.round(Number.isFinite(rawSec) ? rawSec : 0));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function encodeCallMessageText(params: {
+  mode: CallLogMode;
+  status: CallLogStatusType;
+  startedAt: number;
+  endedAt?: number;
+  durationSec?: number;
+}): string {
+  const mode = params.mode === 'video' ? 'video' : 'audio';
+  const status = params.status;
+  const startedAt = Math.max(0, Math.round(params.startedAt || Date.now()));
+  const endedAt = Math.max(0, Math.round(params.endedAt || 0));
+  const durationSec = Math.max(0, Math.round(params.durationSec || 0));
+  return `[[folio:call:${mode}|${status}|${startedAt}|${endedAt}|${durationSec}]]`;
+}
+
+const CALL_LINE_RE =
+  /^\[\[folio:call:(audio|video)\|(started|ended|missed|declined|busy|failed)\|(\d+)\|(\d+)\|(\d+)\]\]$/;
+
+export function parseCallMessageText(text: string): ParsedCallMessage | null {
+  if (!text) return null;
+  const { body } = stripReplyPrefix(text);
+  const firstLine = body.trim().split('\n')[0]?.trim() || '';
+  const match = firstLine.match(CALL_LINE_RE);
+  if (!match) return null;
+  return {
+    mode: match[1] as CallLogMode,
+    status: match[2] as CallLogStatusType,
+    startedAt: Number.parseInt(match[3], 10) || 0,
+    endedAt: Number.parseInt(match[4], 10) || 0,
+    durationSec: Number.parseInt(match[5], 10) || 0,
+  };
+}
+
 export function formatMessagePreviewText(text: string, articleTitle?: string): string {
   const { body } = stripReplyPrefix(text);
+  const callLog = parseCallMessageText(body);
+  if (callLog) {
+    const label = callLog.mode === 'video' ? 'Video call' : 'Audio call';
+    if (callLog.status === 'started') return `${label} started`;
+    if (callLog.status === 'ended') {
+      return callLog.durationSec > 0
+        ? `${label} · ${formatCallDurationShort(callLog.durationSec)}`
+        : `${label} ended`;
+    }
+    if (callLog.status === 'missed') return `Missed ${label.toLowerCase()}`;
+    if (callLog.status === 'declined') return `Declined ${label.toLowerCase()}`;
+    if (callLog.status === 'busy') return `${label} · Busy`;
+    return `${label} failed`;
+  }
   const voice = parseVoiceMessageText(body);
   if (voice) {
     return `Voice message (${formatVoiceDuration(voice.durationSec)})`;

@@ -21,10 +21,14 @@ function formatDuration(sec: number): string {
 
 function attachMediaStream(el: HTMLVideoElement | null, stream: MediaStream | null): void {
   if (!el) return;
+  // Defensively enforce muted video elements so Safari/WebView never double-plays remote audio
+  el.muted = true;
+  el.defaultMuted = true;
+  el.volume = 0;
   if (el.srcObject !== stream) {
     el.srcObject = stream;
   }
-  if (stream) {
+  if (stream && el.paused) {
     void el.play().catch(() => {});
   }
 }
@@ -213,24 +217,53 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ call, onlineUids }) =>
     (el: HTMLAudioElement | null) => {
       remoteAudioRef.current = el;
       if (!el) return;
-      if (el.srcObject !== call.remoteStream) {
-        el.srcObject = call.remoteStream;
+      el.setAttribute('playsinline', '');
+      el.muted = false;
+      el.volume = 1;
+      const targetStream = call.remoteAudioStream;
+      if (el.srcObject !== targetStream) {
+        el.srcObject = targetStream;
       }
-      if (call.remoteStream) {
+      if (targetStream && el.paused) {
         void el.play().catch(() => {});
       }
     },
-    [call.remoteStream]
+    [call.remoteAudioStream]
   );
+
+  // Sync dedicated audio-only stream cleanly without disrupting active playback
+  useEffect(() => {
+    const el = remoteAudioRef.current;
+    if (!el) return;
+    if (call.callState === 'idle' || !call.remoteAudioStream) {
+      el.pause();
+      if (el.srcObject) {
+        el.srcObject = null;
+      }
+      return;
+    }
+    el.muted = false;
+    el.volume = 1;
+    if (el.srcObject !== call.remoteAudioStream) {
+      el.srcObject = call.remoteAudioStream;
+    }
+    if (el.paused) {
+      void el.play().catch(() => {});
+    }
+  }, [call.remoteAudioStream, call.callState]);
+
+  useEffect(() => {
+    return () => {
+      const el = remoteAudioRef.current;
+      if (el) {
+        el.pause();
+        el.srcObject = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     attachMediaStream(remoteVideoRef.current, call.remoteStream);
-    if (remoteAudioRef.current && call.remoteStream) {
-      if (remoteAudioRef.current.srcObject !== call.remoteStream) {
-        remoteAudioRef.current.srcObject = call.remoteStream;
-      }
-      void remoteAudioRef.current.play().catch(() => {});
-    }
   }, [call.remoteStream, call.callState, call.callMode, fullscreenSource]);
 
   useEffect(() => {
@@ -357,15 +390,11 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ call, onlineUids }) =>
 
   const statusText =
     call.callState === 'incoming'
-      ? isVideo
-        ? 'Incoming video call…'
-        : 'Incoming call…'
+      ? `${isVideo ? 'Incoming video call' : 'Incoming call'} · ${formatDuration(call.ringElapsedSec)}`
       : call.callState === 'outgoing'
-        ? isPeerOnline
-          ? 'Ringing…'
-          : 'Calling…'
+        ? `${isPeerOnline ? 'Ringing…' : 'Calling…'} · ${formatDuration(call.ringElapsedSec)}`
         : call.callState === 'connecting'
-          ? 'Connecting…'
+          ? `Connecting… · ${formatDuration(call.ringElapsedSec)}`
           : formatDuration(call.durationSec);
 
   const showPipVideoBox =
@@ -381,7 +410,11 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ call, onlineUids }) =>
       aria-label={isVideo ? 'Video call' : 'Audio call'}
       data-call-video={hasFullscreenVideo ? 'true' : undefined}
       onClick={() => {
-        if (remoteAudioRef.current && remoteAudioRef.current.paused && call.remoteStream) {
+        if (
+          remoteAudioRef.current &&
+          remoteAudioRef.current.paused &&
+          call.remoteAudioStream
+        ) {
           void remoteAudioRef.current.play().catch(() => {});
         }
         if (hasFullscreenVideo) {
@@ -596,7 +629,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ call, onlineUids }) =>
               }}
               style={declineHold.style}
               aria-label="Decline call"
-              className={`folio-glass-crimson touch-none select-none w-11 h-11 rounded-full flex items-center justify-center ${
+              className={`bg-rose-600 hover:bg-rose-500 text-white shadow-lg shadow-rose-600/40 touch-none select-none w-11 h-11 rounded-full flex items-center justify-center transition-colors ${
                 declineHold.lifting ? 'relative z-20' : ''
               }`}
             >
@@ -612,7 +645,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ call, onlineUids }) =>
               }}
               style={acceptHold.style}
               aria-label="Accept call"
-              className={`folio-glass-emerald touch-none select-none w-11 h-11 rounded-full flex items-center justify-center ${
+              className={`bg-emerald-500 hover:bg-emerald-400 text-white shadow-lg shadow-emerald-500/35 touch-none select-none w-11 h-11 rounded-full flex items-center justify-center transition-colors ${
                 acceptHold.lifting ? 'relative z-20' : ''
               }`}
             >
@@ -634,8 +667,10 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ call, onlineUids }) =>
               }}
               style={micHold.style}
               aria-label={call.micMuted ? 'Unmute microphone' : 'Mute microphone'}
-              className={`touch-none select-none w-11 h-11 rounded-full flex items-center justify-center ${
-                call.micMuted ? 'folio-glass-amber' : 'folio-glass-sky'
+              className={`touch-none select-none w-11 h-11 rounded-full flex items-center justify-center text-white transition-colors ${
+                call.micMuted
+                  ? 'bg-zinc-800 hover:bg-zinc-700 ring-1 ring-white/20 shadow-lg shadow-black/30'
+                  : 'bg-emerald-500 hover:bg-emerald-400 shadow-lg shadow-emerald-500/35'
               } ${micHold.lifting ? 'relative z-20' : ''}`}
             >
               {call.micMuted ? (
@@ -645,27 +680,47 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ call, onlineUids }) =>
               )}
             </button>
 
-            {isVideo && (
-              <button
-                type="button"
-                {...camHold.handlers}
-                onClick={() => {
-                  if (camHold.shouldSuppressClick()) return;
+            <button
+              type="button"
+              {...camHold.handlers}
+              disabled={!isVideo && call.callState !== 'connected'}
+              onClick={() => {
+                if (camHold.shouldSuppressClick()) return;
+                if (!isVideo) {
+                  void call.switchToVideo();
+                } else {
                   call.toggleCam();
-                }}
-                style={camHold.style}
-                aria-label={call.camMuted ? 'Turn camera on' : 'Turn camera off'}
-                className={`touch-none select-none w-11 h-11 rounded-full flex items-center justify-center ${
-                  call.camMuted ? 'folio-glass-amber' : 'folio-glass-violet'
-                } ${camHold.lifting ? 'relative z-20' : ''}`}
-              >
-                {call.camMuted ? (
-                  <VideoOff className="w-[18px] h-[18px] pointer-events-none" strokeWidth={2.2} />
-                ) : (
-                  <Video className="w-[18px] h-[18px] pointer-events-none" strokeWidth={2.2} />
-                )}
-              </button>
-            )}
+                }
+              }}
+              style={camHold.style}
+              aria-label={
+                !isVideo
+                  ? 'Switch to video call'
+                  : call.camMuted
+                    ? 'Turn camera on'
+                    : 'Turn camera off'
+              }
+              title={
+                !isVideo
+                  ? 'Switch to video call'
+                  : call.camMuted
+                    ? 'Turn camera on'
+                    : 'Turn camera off'
+              }
+              className={`touch-none select-none w-11 h-11 rounded-full flex items-center justify-center text-white transition-colors disabled:opacity-45 disabled:pointer-events-none ${
+                !isVideo
+                  ? 'bg-zinc-800 hover:bg-zinc-700 ring-1 ring-white/20 shadow-lg shadow-black/30'
+                  : call.camMuted
+                    ? 'bg-amber-500 hover:bg-amber-400 shadow-lg shadow-amber-500/35'
+                    : 'bg-violet-500 hover:bg-violet-400 shadow-lg shadow-violet-500/35'
+              } ${camHold.lifting ? 'relative z-20' : ''}`}
+            >
+              {isVideo && call.camMuted ? (
+                <VideoOff className="w-[18px] h-[18px] pointer-events-none" strokeWidth={2.2} />
+              ) : (
+                <Video className="w-[18px] h-[18px] pointer-events-none" strokeWidth={2.2} />
+              )}
+            </button>
 
             <button
               type="button"
@@ -676,7 +731,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ call, onlineUids }) =>
               }}
               style={endHold.style}
               aria-label="End call"
-              className={`folio-glass-crimson touch-none select-none w-11 h-11 rounded-full flex items-center justify-center ${
+              className={`bg-rose-600 hover:bg-rose-500 text-white shadow-lg shadow-rose-600/40 touch-none select-none w-11 h-11 rounded-full flex items-center justify-center transition-colors ${
                 endHold.lifting ? 'relative z-20' : ''
               }`}
             >
